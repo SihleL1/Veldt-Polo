@@ -50,7 +50,10 @@ export default function AdminTournaments() {
       });
       setName("");
       setVenue("");
-      await queryClient.invalidateQueries({ queryKey: qk.tournaments({ seasonId: season.id }) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.tournaments({ seasonId: season.id }) }),
+        queryClient.invalidateQueries({ queryKey: ["tournaments"] }),
+      ]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save the tournament.");
     } finally {

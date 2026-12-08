@@ -9,8 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { repo } from "@/lib/data";
-import { qk, useSeasons, useTeams, useTournaments } from "@/lib/hooks/useData";
-import { categoryLabel, type TeamView, type Tournament } from "@/lib/domain/types";
+import { qk, useTeams, useTournaments } from "@/lib/hooks/useData";
+import { categoryLabel, type TeamView } from "@/lib/domain/types";
 import { toast } from "sonner";
 
 export interface ParsedFixtureRow {
@@ -48,9 +48,7 @@ export function FixtureCsvImporter({
   compact = false,
 }: FixtureCsvImporterProps) {
   const queryClient = useQueryClient();
-  const { data: seasons } = useSeasons();
-  const season = seasons?.[0];
-  const { data: tournaments } = useTournaments({ seasonId: season?.id });
+  const { data: tournaments } = useTournaments();
   const { data: teams } = useTeams();
 
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>(defaultTournamentId || "");
@@ -60,9 +58,17 @@ export function FixtureCsvImporter({
   const [parsedRows, setParsedRows] = useState<ParsedFixtureRow[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importedCount, setImportedCount] = useState<number | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultTournamentId) {
+      setSelectedTournamentId(defaultTournamentId);
+    }
+  }, [defaultTournamentId]);
 
   const selectedTournament = useMemo(() => {
-    return (tournaments ?? []).find((t) => t.id === (selectedTournamentId || defaultTournamentId));
+    const id = selectedTournamentId || defaultTournamentId;
+    return (tournaments ?? []).find((t) => t.id === id);
   }, [tournaments, selectedTournamentId, defaultTournamentId]);
 
   useEffect(() => {
@@ -123,40 +129,49 @@ export function FixtureCsvImporter({
     });
   };
 
-  // Parse date and time into a reliable ISO timestamp
+  // Parse date and time into a reliable ISO timestamp (handles YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, HH:MM:SS, 09h00, AM/PM)
   const parseKickoff = (dateStr: string, timeStr: string): string | null => {
     try {
       const cleanDate = dateStr.trim();
-      const cleanTime = (timeStr || "10:00").trim();
+      if (!cleanDate) return null;
+      let cleanTime = (timeStr || "10:00").trim().toLowerCase().replace("h", ":");
 
-      // Handle DD/MM/YYYY or YYYY-MM-DD
-      let isoDate = cleanDate;
-      if (cleanDate.includes("/")) {
-        const parts = cleanDate.split("/");
-        if (parts.length === 3) {
-          if (parts[0].length === 4) {
-            // YYYY/MM/DD
-            isoDate = `${parts[0]}-${parts[1].padStart(2, "0")}-${parts[2].padStart(2, "0")}`;
-          } else {
-            // DD/MM/YYYY
-            isoDate = `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
-          }
+      // Normalize 12-hour AM/PM time
+      const ampmMatch = cleanTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)$/);
+      if (ampmMatch) {
+        let hour = parseInt(ampmMatch[1], 10);
+        const min = ampmMatch[2];
+        const sec = ampmMatch[3] || "00";
+        if (ampmMatch[4] === "pm" && hour < 12) hour += 12;
+        if (ampmMatch[4] === "am" && hour === 12) hour = 0;
+        cleanTime = `${String(hour).padStart(2, "0")}:${min}:${sec}`;
+      } else {
+        const hmsMatch = cleanTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+        if (hmsMatch) {
+          cleanTime = `${hmsMatch[1].padStart(2, "0")}:${hmsMatch[2]}:${hmsMatch[3] || "00"}`;
+        } else {
+          cleanTime = "10:00:00";
         }
       }
 
-      // Handle HH:MM
-      let normTime = cleanTime;
-      if (normTime.length === 4 && normTime.includes(":")) {
-        normTime = "0" + normTime;
-      }
-      if (!normTime.includes(":")) {
-        normTime = "10:00";
+      // Normalize date
+      let isoDate = cleanDate;
+      const slashOrDash = cleanDate.match(/^(\d{1,4})[/-](\d{1,2})[/-](\d{1,4})$/);
+      if (slashOrDash) {
+        const [, a, b, c] = slashOrDash;
+        if (a.length === 4) {
+          isoDate = `${a}-${b.padStart(2, "0")}-${c.padStart(2, "0")}`;
+        } else {
+          const year = c.length === 2 ? `20${c}` : c;
+          isoDate = `${year}-${b.padStart(2, "0")}-${a.padStart(2, "0")}`;
+        }
+        const parsed = new Date(`${isoDate}T${cleanTime}`);
+        return isNaN(parsed.getTime()) ? null : parsed.toISOString();
       }
 
-      const combined = `${isoDate}T${normTime}:00`;
-      const parsed = new Date(combined);
-      if (isNaN(parsed.getTime())) return null;
-      return parsed.toISOString();
+      // Fallback for natural dates like "14 Mar 2026"
+      const natural = new Date(`${cleanDate} ${cleanTime}`);
+      return isNaN(natural.getTime()) ? null : natural.toISOString();
     } catch {
       return null;
     }
@@ -201,7 +216,7 @@ export function FixtureCsvImporter({
     let timeIdx = headerParts.findIndex((h) => h.includes("time") || h.includes("kickoff") || h.includes("start"));
     let homeIdx = headerParts.findIndex((h) => h.includes("home") || h.includes("team 1") || h.includes("school 1"));
     let awayIdx = headerParts.findIndex((h) => h.includes("away") || h.includes("team 2") || h.includes("school 2"));
-    let venueIdx = headerParts.findIndex((h) => h.includes("venue") || h.includes("pool") || h.includes("location"));
+    let venueIdx = headerParts.findIndex((h) => h.includes("venue") || h.includes("location") || h.includes("facility"));
     let roundIdx = headerParts.findIndex((h) => h.includes("round") || h.includes("group") || h.includes("pool") || h.includes("stage"));
 
     // If headers not detected, assume default columns: Date, Time, Home, Away, Venue, Round
@@ -353,45 +368,70 @@ export function FixtureCsvImporter({
   const errorRows = parsedRows.filter((r) => r.status === "error");
 
   const handleExecuteImport = async () => {
+    setImportError(null);
     const targetTournament = selectedTournament;
     if (!targetTournament) {
-      toast.error("Please select a target tournament before importing.");
+      const msg = "Please select a target tournament before importing.";
+      setImportError(msg);
+      toast.error(msg);
       return;
     }
 
     if (validRows.length === 0) {
-      toast.error("No valid fixtures ready to import. Please resolve unmatched teams first.");
+      const msg = "No valid fixtures ready to import. Resolve any unmatched teams or date errors first.";
+      setImportError(msg);
+      toast.error(msg);
       return;
     }
 
     setIsImporting(true);
     let successCount = 0;
+    const failures: string[] = [];
     try {
       for (const row of validRows) {
-        await repo.createMatch({
-          tournament_id: targetTournament.id,
-          season_id: targetTournament.season_id,
-          home_team_id: row.matchedHomeTeamId!,
-          away_team_id: row.matchedAwayTeamId!,
-          scheduled_at: row.resolvedKickoff!,
-          venue: row.rawVenue || targetTournament.venue || "Tournament Pool",
-          round: row.rawRound || null,
-        });
-        successCount++;
+        try {
+          await repo.createMatch({
+            tournament_id: targetTournament.id,
+            season_id: targetTournament.season_id,
+            home_team_id: row.matchedHomeTeamId!,
+            away_team_id: row.matchedAwayTeamId!,
+            scheduled_at: row.resolvedKickoff!,
+            venue: row.rawVenue || targetTournament.venue || "Tournament Pool",
+            round: row.rawRound || null,
+            periods: targetTournament.periods || 4,
+            period_length_ms: (targetTournament.period_length_min || 7) * 60 * 1000,
+            shot_clock_ms: (targetTournament.shot_clock_seconds || 30) * 1000,
+          });
+          successCount++;
+        } catch (rowErr) {
+          const reason = rowErr instanceof Error ? rowErr.message : "Database error";
+          failures.push(`Row ${row.rowNumber}: ${reason}`);
+          if (failures.length >= 3) break;
+        }
       }
 
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: qk.matches() }),
-        queryClient.invalidateQueries({ queryKey: ["matches"] }),
-        queryClient.invalidateQueries({ queryKey: ["fixtures"] }),
-        queryClient.invalidateQueries({ queryKey: ["tournaments"] }),
-      ]);
+      if (successCount > 0) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: qk.matches() }),
+          queryClient.invalidateQueries({ queryKey: ["matches"] }),
+          queryClient.invalidateQueries({ queryKey: ["fixtures"] }),
+          queryClient.invalidateQueries({ queryKey: ["tournaments"] }),
+          queryClient.invalidateQueries({ queryKey: ["pool-standings"] }),
+        ]);
+        setImportedCount(successCount);
+      }
 
-      setImportedCount(successCount);
-      toast.success(`Successfully imported ${successCount} tournament fixtures!`);
-      if (onImportComplete) onImportComplete(successCount);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Error creating matches.");
+      if (failures.length > 0) {
+        const msg =
+          successCount > 0
+            ? `Saved ${successCount} fixture(s), but some rows failed: ${failures.join(" · ")}`
+            : `Could not save fixtures: ${failures.join(" · ")}`;
+        setImportError(msg);
+        toast.error(msg);
+      } else {
+        toast.success(`Successfully imported ${successCount} tournament fixture(s)!`);
+        if (onImportComplete) onImportComplete(successCount);
+      }
     } finally {
       setIsImporting(false);
     }
@@ -448,12 +488,18 @@ export function FixtureCsvImporter({
           <SelectContent className="bg-navy-950 border-navy-700 text-white">
             {(tournaments ?? []).map((t) => (
               <SelectItem key={t.id} value={t.id}>
-                {t.name} ({categoryLabel(t.category)}) · {t.venue || "Venue TBC"}
+                {t.name} ({categoryLabel(t.category)}) · {t.season_name} · {t.venue || "Venue TBC"}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
       </div>
+
+      {importError && (
+        <div role="alert" className="rounded-xl border border-red-500/40 bg-red-950/50 p-4 text-xs text-red-200 leading-relaxed">
+          <strong className="font-semibold text-red-100">Save failed:</strong> {importError}
+        </div>
+      )}
 
       {/* Input Options: File Upload vs Direct Text Paste */}
       <div className="space-y-3">
@@ -583,6 +629,11 @@ export function FixtureCsvImporter({
                         <span className="inline-flex items-center gap-1 text-red-400 font-semibold">
                           <XCircle className="h-3.5 w-3.5" /> Error
                         </span>
+                      )}
+                      {row.errorMessages.length > 0 && (
+                        <div className="mt-1 text-[10px] leading-tight text-white/60">
+                          {row.errorMessages[0]}
+                        </div>
                       )}
                     </td>
                     <td className="p-3">

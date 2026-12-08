@@ -442,11 +442,29 @@ export class SupabaseRepo implements AppRepo {
     return row ? this.toView(row) : null;
   }
   async createMatch(input: Partial<Match> & { tournament_id: string; season_id: string; home_team_id: string; away_team_id: string; scheduled_at: string }): Promise<Match> {
-    const { data, error } = await this.sb().from("matches").insert(input).select().single();
+    const {
+      id: _id,
+      stage: _stage,
+      home_placeholder: _hp,
+      away_placeholder: _ap,
+      created_at: _c,
+      updated_at: _u,
+      ...rest
+    } = input;
+    const { data, error } = await this.sb().from("matches").insert(rest).select().single();
     return mapMatch(this.unwrap(data, error, "Create match"));
   }
   async updateMatch(id: string, input: Partial<Match>): Promise<Match> {
-    const { data, error } = await this.sb().from("matches").update({ ...input, updated_at: new Date().toISOString() }).eq("id", id).select().single();
+    const {
+      id: _id,
+      stage: _stage,
+      home_placeholder: _hp,
+      away_placeholder: _ap,
+      created_at: _c,
+      updated_at: _u,
+      ...rest
+    } = input;
+    const { data, error } = await this.sb().from("matches").update({ ...rest, updated_at: new Date().toISOString() }).eq("id", id).select().single();
     return mapMatch(this.unwrap(data, error, "Update match"));
   }
   async persistClock(id: string, clock: ClockState, possession: Match["possession"], status: MatchStatus): Promise<Match> {
