@@ -1,0 +1,7 @@
+{
+  "name": "Veldt Polo",
+  "description": "National competition, live scoring and rankings platform for South African school water polo.",
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

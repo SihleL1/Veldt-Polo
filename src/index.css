@@ -1,0 +1,132 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Schools Water Polo South Africa — design system.
+ * Public pages: warm cream, editorial. Operations (live scoring, analyst): dark forest.
+ * All shadcn tokens are HSL.
+ */
+
+@layer base {
+  :root {
+    --background: 210 40% 98%; /* #F8FAFC crisp luminous slate/ice white */
+    --foreground: 216 70% 12%; /* #091B33 deep oceanic navy text (contrast > 12:1) */
+
+    --card: 0 0% 100%; /* #FFFFFF pure white card */
+    --card-foreground: 216 70% 12%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 216 70% 12%;
+
+    /* Light variation of green (mint / seafoam athletic green) */
+    --primary: 158 64% 40%; /* #059669 / #10B981 fresh athletic aquatic green */
+    --primary-foreground: 0 0% 100%; /* Pure white text */
+
+    /* Deep Oceanic Navy secondary structure */
+    --secondary: 216 70% 12%; /* #091B33 deep oceanic navy */
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 210 40% 96%; /* #F1F5F9 */
+    --muted-foreground: 215 16% 45%; /* #607286 high-contrast readable muted text */
+
+    --accent: 156 72% 48%; /* #22C55E / #10B981 light green accent */
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 214 32% 91%; /* #E2E8F0 hairline border */
+    --input: 214 32% 88%;
+    --ring: 156 72% 48%; /* Light green focus ring */
+
+    --radius: 0.5rem;
+  }
+
+  /* Dark operator surfaces: live scoring console + analyst dashboards + admin (Deep Oceanic Navy Base) */
+  .console-dark {
+    --background: 216 75% 8%; /* #051324 deep oceanic midnight */
+    --foreground: 0 0% 100%; /* Crisp white #FFFFFF */
+    --card: 216 65% 12%; /* #0A1C33 oceanic navy card surface */
+    --card-foreground: 0 0% 100%;
+    --popover: 216 65% 12%;
+    --popover-foreground: 0 0% 100%;
+
+    /* High-contrast light variation of green for dark mode buttons and active controls */
+    --primary: 156 72% 52%; /* #34D399 radiant mint / light athletic green */
+    --primary-foreground: 216 75% 8%; /* Deep navy text on light green buttons for max 11:1 AAA contrast */
+
+    /* High-contrast athletic emerald green */
+    --secondary: 158 80% 28%; /* #047857 deep athletic green */
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 216 45% 16%; /* #172B45 */
+    --muted-foreground: 214 32% 82%; /* #C4D1E0 crisp readable secondary text */
+    --accent: 216 45% 20%;
+    --accent-foreground: 0 0% 100%;
+    --border: 216 45% 22%; /* #1E375B */
+    --input: 216 45% 24%;
+    --ring: 156 72% 52%; /* Light green focus ring */
+    color: #ffffff;
+    background-color: #051324;
+  }
+
+  /* Crisp white high-contrast text across all console inputs and controls */
+  .console-dark input,
+  .console-dark select,
+  .console-dark textarea {
+    color: #ffffff;
+  }
+
+  /* Prevent text and background blending across all consoles */
+  .console-dark .text-cream {
+    color: #ffffff !important;
+  }
+
+  .console-dark .text-cream\/80,
+  .console-dark .text-cream\/85,
+  .console-dark .text-cream\/90 {
+    color: rgba(255, 255, 255, 0.92);
+  }
+
+  .console-dark .text-cream\/60,
+  .console-dark .text-cream\/70,
+  .console-dark .text-cream\/75 {
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .console-dark .text-cream\/40,
+  .console-dark .text-cream\/45,
+  .console-dark .text-cream\/50,
+  .console-dark .text-cream\/55 {
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .console-dark input::placeholder,
+  .console-dark textarea::placeholder {
+    color: rgba(255, 255, 255, 0.45);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+
+  /* Mono numerals wherever data is displayed */
+  .font-data {
+    @apply font-mono tabular-nums;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+}
