@@ -23,13 +23,12 @@ import type {
   UserProfile,
   Verification,
 } from "@/lib/domain/types";
-import { RepoError } from "./repo";
 
 /**
- * DualRepo delivers seamless dual-mode:
- * Attempts Supabase whenever configured, and automatically falls back
- * to the rich demonstration dataset if remote tables are not yet migrated
- * or return network/PGRST errors.
+ * DualRepo routes strictly to Supabase whenever Supabase credentials are
+ * configured (both reads and writes), surfacing real database errors instead
+ * of silently writing to the in-memory demo store. DemoRepo is used only when
+ * Supabase is not configured (local preview without credentials).
  */
 export class DualRepo implements AppRepo {
   mode: "supabase" | "demo" = "demo";
@@ -44,179 +43,89 @@ export class DualRepo implements AppRepo {
     }
   }
 
-  // Helper to run query strictly on Supabase when configured; uses local demo repo only when unconfigured.
-  private async safeQuery<T>(supaFn: () => Promise<T>, demoFn: () => Promise<T>, _isNonEmpty?: (val: T) => boolean): Promise<T> {
-    if (this.supa) {
-      return supaFn();
-    }
+  private run<T>(supaFn: (s: SupabaseRepo) => Promise<T>, demoFn: () => Promise<T>): Promise<T> {
+    if (this.supa) return supaFn(this.supa);
     return demoFn();
   }
 
   // ---------- Schools ----------
-  async listSchools(): Promise<School[]> {
-    return this.safeQuery(
-      () => this.supa!.listSchools(),
-      () => this.demo.listSchools(),
-      (arr) => arr.length > 0
-    );
+  listSchools(): Promise<School[]> {
+    return this.run((s) => s.listSchools(), () => this.demo.listSchools());
   }
 
-  async getSchool(slugOrId: string): Promise<School | null> {
-    return this.safeQuery(
-      () => this.supa!.getSchool(slugOrId),
-      () => this.demo.getSchool(slugOrId),
-      (s) => s !== null
-    );
+  getSchool(slugOrId: string): Promise<School | null> {
+    return this.run((s) => s.getSchool(slugOrId), () => this.demo.getSchool(slugOrId));
   }
 
-  async upsertSchool(input: Partial<School> & { name: string }): Promise<School> {
-    try {
-      if (this.supa) return await this.supa.upsertSchool(input);
-    } catch {
-      // fallback to demo
-    }
-    return this.demo.upsertSchool(input);
+  upsertSchool(input: Partial<School> & { name: string }): Promise<School> {
+    return this.run((s) => s.upsertSchool(input), () => this.demo.upsertSchool(input));
   }
 
-  async archiveSchool(id: string, active: boolean): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.archiveSchool(id, active);
-    } catch {
-      // fallback to demo
-    }
-    return this.demo.archiveSchool(id, active);
+  archiveSchool(id: string, active: boolean): Promise<void> {
+    return this.run((s) => s.archiveSchool(id, active), () => this.demo.archiveSchool(id, active));
   }
 
-  async deleteSchool(id: string): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.deleteSchool(id);
-    } catch (err) {
-      if (err instanceof RepoError && err.message.includes("recorded matches")) throw err;
-    }
-    return this.demo.deleteSchool(id);
+  deleteSchool(id: string): Promise<void> {
+    return this.run((s) => s.deleteSchool(id), () => this.demo.deleteSchool(id));
   }
 
   // ---------- Teams ----------
-  async listTeams(filter?: { schoolId?: string; category?: string }): Promise<TeamView[]> {
-    return this.safeQuery(
-      () => this.supa!.listTeams(filter),
-      () => this.demo.listTeams(filter),
-      (arr) => arr.length > 0
-    );
+  listTeams(filter?: { schoolId?: string; category?: string }): Promise<TeamView[]> {
+    return this.run((s) => s.listTeams(filter), () => this.demo.listTeams(filter));
   }
 
-  async getTeam(id: string): Promise<TeamView | null> {
-    return this.safeQuery(
-      () => this.supa!.getTeam(id),
-      () => this.demo.getTeam(id),
-      (t) => t !== null
-    );
+  getTeam(id: string): Promise<TeamView | null> {
+    return this.run((s) => s.getTeam(id), () => this.demo.getTeam(id));
   }
 
-  async upsertTeam(input: Partial<Team> & { school_id: string; name: string; category: string }): Promise<Team> {
-    try {
-      if (this.supa) return await this.supa.upsertTeam(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.upsertTeam(input);
+  upsertTeam(input: Partial<Team> & { school_id: string; name: string; category: string }): Promise<Team> {
+    return this.run((s) => s.upsertTeam(input), () => this.demo.upsertTeam(input));
   }
 
-  async archiveTeam(id: string, active: boolean): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.archiveTeam(id, active);
-    } catch {
-      // fallback
-    }
-    return this.demo.archiveTeam(id, active);
+  archiveTeam(id: string, active: boolean): Promise<void> {
+    return this.run((s) => s.archiveTeam(id, active), () => this.demo.archiveTeam(id, active));
   }
 
-  async deleteTeam(id: string): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.deleteTeam(id);
-    } catch (err) {
-      if (err instanceof RepoError && err.message.includes("recorded matches")) throw err;
-    }
-    return this.demo.deleteTeam(id);
+  deleteTeam(id: string): Promise<void> {
+    return this.run((s) => s.deleteTeam(id), () => this.demo.deleteTeam(id));
   }
 
   // ---------- Seasons ----------
-  async listSeasons(): Promise<Season[]> {
-    return this.safeQuery(
-      () => this.supa!.listSeasons(),
-      () => this.demo.listSeasons(),
-      (arr) => arr.length > 0
-    );
+  listSeasons(): Promise<Season[]> {
+    return this.run((s) => s.listSeasons(), () => this.demo.listSeasons());
   }
 
-  async upsertSeason(input: Partial<Season> & { name: string }): Promise<Season> {
-    try {
-      if (this.supa) return await this.supa.upsertSeason(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.upsertSeason(input);
+  upsertSeason(input: Partial<Season> & { name: string }): Promise<Season> {
+    return this.run((s) => s.upsertSeason(input), () => this.demo.upsertSeason(input));
   }
 
   // ---------- Tournaments ----------
-  async listTournaments(filter?: { seasonId?: string; publishedOnly?: boolean }): Promise<(Tournament & { season_name: string; entry_count: number })[]> {
-    return this.safeQuery(
-      () => this.supa!.listTournaments(filter),
-      () => this.demo.listTournaments(filter),
-      (arr) => arr.length > 0
-    );
+  listTournaments(filter?: { seasonId?: string; publishedOnly?: boolean }): Promise<(Tournament & { season_name: string; entry_count: number })[]> {
+    return this.run((s) => s.listTournaments(filter), () => this.demo.listTournaments(filter));
   }
 
-  async getTournament(slugOrId: string): Promise<(Tournament & { season_name: string }) | null> {
-    return this.safeQuery(
-      () => this.supa!.getTournament(slugOrId),
-      () => this.demo.getTournament(slugOrId),
-      (t) => t !== null
-    );
+  getTournament(slugOrId: string): Promise<(Tournament & { season_name: string }) | null> {
+    return this.run((s) => s.getTournament(slugOrId), () => this.demo.getTournament(slugOrId));
   }
 
-  async upsertTournament(input: Partial<Tournament> & { name: string; season_id: string }): Promise<Tournament> {
-    try {
-      if (this.supa) return await this.supa.upsertTournament(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.upsertTournament(input);
+  upsertTournament(input: Partial<Tournament> & { name: string; season_id: string }): Promise<Tournament> {
+    return this.run((s) => s.upsertTournament(input), () => this.demo.upsertTournament(input));
   }
 
-  async setTournamentPublished(id: string, published: boolean): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.setTournamentPublished(id, published);
-    } catch {
-      // fallback
-    }
-    return this.demo.setTournamentPublished(id, published);
+  setTournamentPublished(id: string, published: boolean): Promise<void> {
+    return this.run((s) => s.setTournamentPublished(id, published), () => this.demo.setTournamentPublished(id, published));
   }
 
-  async listEntries(tournamentId: string): Promise<(TournamentEntry & { team_name: string; school_name: string })[]> {
-    return this.safeQuery(
-      () => this.supa!.listEntries(tournamentId),
-      () => this.demo.listEntries(tournamentId),
-      (arr) => arr.length > 0
-    );
+  listEntries(tournamentId: string): Promise<(TournamentEntry & { team_name: string; school_name: string })[]> {
+    return this.run((s) => s.listEntries(tournamentId), () => this.demo.listEntries(tournamentId));
   }
 
-  async addEntry(tournamentId: string, teamId: string, groupName: string | null): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.addEntry(tournamentId, teamId, groupName);
-    } catch {
-      // fallback
-    }
-    return this.demo.addEntry(tournamentId, teamId, groupName);
+  addEntry(tournamentId: string, teamId: string, groupName: string | null): Promise<void> {
+    return this.run((s) => s.addEntry(tournamentId, teamId, groupName), () => this.demo.addEntry(tournamentId, teamId, groupName));
   }
 
-  async removeEntry(entryId: string): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.removeEntry(entryId);
-    } catch {
-      // fallback
-    }
-    return this.demo.removeEntry(entryId);
+  removeEntry(entryId: string): Promise<void> {
+    return this.run((s) => s.removeEntry(entryId), () => this.demo.removeEntry(entryId));
   }
 
   async getTournamentPoolStandings(tournamentId: string) {
@@ -244,232 +153,112 @@ export class DualRepo implements AppRepo {
   }
 
   // ---------- Matches ----------
-  async listMatches(filter?: MatchFilter): Promise<MatchView[]> {
-    return this.safeQuery(
-      () => this.supa!.listMatches(filter),
-      () => this.demo.listMatches(filter),
-      (arr) => arr.length > 0
-    );
+  listMatches(filter?: MatchFilter): Promise<MatchView[]> {
+    return this.run((s) => s.listMatches(filter), () => this.demo.listMatches(filter));
   }
 
-  async getMatch(id: string): Promise<MatchView | null> {
-    return this.safeQuery(
-      () => this.supa!.getMatch(id),
-      () => this.demo.getMatch(id),
-      (m) => m !== null
-    );
+  getMatch(id: string): Promise<MatchView | null> {
+    return this.run((s) => s.getMatch(id), () => this.demo.getMatch(id));
   }
 
-  async createMatch(input: Partial<Match> & { tournament_id: string; season_id: string; home_team_id: string; away_team_id: string; scheduled_at: string }): Promise<Match> {
-    try {
-      if (this.supa) return await this.supa.createMatch(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.createMatch(input);
+  createMatch(input: Partial<Match> & { tournament_id: string; season_id: string; home_team_id: string; away_team_id: string; scheduled_at: string }): Promise<Match> {
+    return this.run((s) => s.createMatch(input), () => this.demo.createMatch(input));
   }
 
-  async updateMatch(id: string, input: Partial<Match>): Promise<Match> {
-    try {
-      if (this.supa) return await this.supa.updateMatch(id, input);
-    } catch {
-      // fallback
-    }
-    return this.demo.updateMatch(id, input);
+  updateMatch(id: string, input: Partial<Match>): Promise<Match> {
+    return this.run((s) => s.updateMatch(id, input), () => this.demo.updateMatch(id, input));
   }
 
-  async persistClock(id: string, clock: ClockState, possession: Match["possession"], status: Match["status"]): Promise<Match> {
-    try {
-      if (this.supa) return await this.supa.persistClock(id, clock, possession, status);
-    } catch {
-      // fallback
-    }
-    return this.demo.persistClock(id, clock, possession, status);
+  persistClock(id: string, clock: ClockState, possession: Match["possession"], status: Match["status"]): Promise<Match> {
+    return this.run((s) => s.persistClock(id, clock, possession, status), () => this.demo.persistClock(id, clock, possession, status));
   }
 
-  async listEvents(matchId: string): Promise<MatchEvent[]> {
-    return this.safeQuery(
-      () => this.supa!.listEvents(matchId),
-      () => this.demo.listEvents(matchId),
-      (arr) => arr.length > 0
-    );
+  listEvents(matchId: string): Promise<MatchEvent[]> {
+    return this.run((s) => s.listEvents(matchId), () => this.demo.listEvents(matchId));
   }
 
-  async recordEvent(input: EventInput, operatorId: string): Promise<{ event: MatchEvent; match: Match }> {
-    try {
-      if (this.supa) return await this.supa.recordEvent(input, operatorId);
-    } catch {
-      // fallback
-    }
-    return this.demo.recordEvent(input, operatorId);
+  recordEvent(input: EventInput, operatorId: string): Promise<{ event: MatchEvent; match: Match }> {
+    return this.run((s) => s.recordEvent(input, operatorId), () => this.demo.recordEvent(input, operatorId));
   }
 
-  async undoEvent(eventId: string, reason: string, actorId: string, actorName: string): Promise<{ event: MatchEvent; match: Match }> {
-    try {
-      if (this.supa) return await this.supa.undoEvent(eventId, reason, actorId, actorName);
-    } catch {
-      // fallback
-    }
-    return this.demo.undoEvent(eventId, reason, actorId, actorName);
+  undoEvent(eventId: string, reason: string, actorId: string, actorName: string): Promise<{ event: MatchEvent; match: Match }> {
+    return this.run((s) => s.undoEvent(eventId, reason, actorId, actorName), () => this.demo.undoEvent(eventId, reason, actorId, actorName));
   }
 
-  async finaliseMatch(id: string, actor: { id: string; name: string }): Promise<Match> {
-    try {
-      if (this.supa) return await this.supa.finaliseMatch(id, actor);
-    } catch {
-      // fallback
-    }
-    return this.demo.finaliseMatch(id, actor);
+  finaliseMatch(id: string, actor: { id: string; name: string }): Promise<Match> {
+    return this.run((s) => s.finaliseMatch(id, actor), () => this.demo.finaliseMatch(id, actor));
   }
 
-  async setVerification(id: string, verification: Verification, reason: string, actor: { id: string; name: string }): Promise<Match> {
-    try {
-      if (this.supa) return await this.supa.setVerification(id, verification, reason, actor);
-    } catch {
-      // fallback
-    }
-    return this.demo.setVerification(id, verification, reason, actor);
+  setVerification(id: string, verification: Verification, reason: string, actor: { id: string; name: string }): Promise<Match> {
+    return this.run((s) => s.setVerification(id, verification, reason, actor), () => this.demo.setVerification(id, verification, reason, actor));
   }
 
   // ---------- Players & rosters ----------
-  async listPlayers(schoolId?: string): Promise<Player[]> {
-    return this.safeQuery(
-      () => this.supa!.listPlayers(schoolId),
-      () => this.demo.listPlayers(schoolId),
-      (arr) => arr.length > 0
-    );
+  listPlayers(schoolId?: string): Promise<Player[]> {
+    return this.run((s) => s.listPlayers(schoolId), () => this.demo.listPlayers(schoolId));
   }
 
-  async upsertPlayer(input: Partial<Player> & { school_id: string; name: string }): Promise<Player> {
-    try {
-      if (this.supa) return await this.supa.upsertPlayer(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.upsertPlayer(input);
+  upsertPlayer(input: Partial<Player> & { school_id: string; name: string }): Promise<Player> {
+    return this.run((s) => s.upsertPlayer(input), () => this.demo.upsertPlayer(input));
   }
 
-  async listRoster(teamId: string, seasonId: string): Promise<(RosterEntry & { player_name: string })[]> {
-    return this.safeQuery(
-      () => this.supa!.listRoster(teamId, seasonId),
-      () => this.demo.listRoster(teamId, seasonId),
-      (arr) => arr.length > 0
-    );
+  listRoster(teamId: string, seasonId: string): Promise<(RosterEntry & { player_name: string })[]> {
+    return this.run((s) => s.listRoster(teamId, seasonId), () => this.demo.listRoster(teamId, seasonId));
   }
 
-  async setRoster(entry: Partial<RosterEntry> & { team_id: string; season_id: string; player_id: string; cap_number: number }): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.setRoster(entry);
-    } catch {
-      // fallback
-    }
-    return this.demo.setRoster(entry);
+  setRoster(entry: Partial<RosterEntry> & { team_id: string; season_id: string; player_id: string; cap_number: number }): Promise<void> {
+    return this.run((s) => s.setRoster(entry), () => this.demo.setRoster(entry));
   }
 
-  async removeRoster(entryId: string): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.removeRoster(entryId);
-    } catch {
-      // fallback
-    }
-    return this.demo.removeRoster(entryId);
+  removeRoster(entryId: string): Promise<void> {
+    return this.run((s) => s.removeRoster(entryId), () => this.demo.removeRoster(entryId));
   }
 
   // ---------- Rankings ----------
-  async listRankingConfigs(seasonId?: string): Promise<RankingConfig[]> {
-    return this.safeQuery(
-      () => this.supa!.listRankingConfigs(seasonId),
-      () => this.demo.listRankingConfigs(seasonId),
-      (arr) => arr.length > 0
-    );
+  listRankingConfigs(seasonId?: string): Promise<RankingConfig[]> {
+    return this.run((s) => s.listRankingConfigs(seasonId), () => this.demo.listRankingConfigs(seasonId));
   }
 
-  async upsertRankingConfig(input: Partial<RankingConfig> & { season_id: string; category: string }): Promise<RankingConfig> {
-    try {
-      if (this.supa) return await this.supa.upsertRankingConfig(input);
-    } catch {
-      // fallback
-    }
-    return this.demo.upsertRankingConfig(input);
+  upsertRankingConfig(input: Partial<RankingConfig> & { season_id: string; category: string }): Promise<RankingConfig> {
+    return this.run((s) => s.upsertRankingConfig(input), () => this.demo.upsertRankingConfig(input));
   }
 
-  async listRankingSnapshots(filter?: { publishedOnly?: boolean; seasonId?: string; category?: string }): Promise<RankingSnapshot[]> {
-    return this.safeQuery(
-      () => this.supa!.listRankingSnapshots(filter),
-      () => this.demo.listRankingSnapshots(filter),
-      (arr) => arr.length > 0
-    );
+  listRankingSnapshots(filter?: { publishedOnly?: boolean; seasonId?: string; category?: string }): Promise<RankingSnapshot[]> {
+    return this.run((s) => s.listRankingSnapshots(filter), () => this.demo.listRankingSnapshots(filter));
   }
 
-  async saveRankingSnapshot(snapshot: Omit<RankingSnapshot, "id" | "calculated_at"> & { id?: string }, actor: { id: string; name: string }): Promise<RankingSnapshot> {
-    try {
-      if (this.supa) return await this.supa.saveRankingSnapshot(snapshot, actor);
-    } catch {
-      // fallback
-    }
-    return this.demo.saveRankingSnapshot(snapshot, actor);
+  saveRankingSnapshot(snapshot: Omit<RankingSnapshot, "id" | "calculated_at"> & { id?: string }, actor: { id: string; name: string }): Promise<RankingSnapshot> {
+    return this.run((s) => s.saveRankingSnapshot(snapshot, actor), () => this.demo.saveRankingSnapshot(snapshot, actor));
   }
 
   // ---------- News ----------
-  async listNews(): Promise<NewsArticle[]> {
-    return this.safeQuery(
-      () => this.supa!.listNews(),
-      () => this.demo.listNews(),
-      (arr) => arr.length > 0
-    );
+  listNews(): Promise<NewsArticle[]> {
+    return this.run((s) => s.listNews(), () => this.demo.listNews());
   }
 
-  async upsertNewsArticle(input: Partial<NewsArticle> & { title: string; summary: string; content: string }): Promise<NewsArticle> {
-    try {
-      if (this.supa) return await this.supa.upsertNewsArticle(input);
-    } catch {
-      // fallback to demo
-    }
-    return this.demo.upsertNewsArticle(input);
+  upsertNewsArticle(input: Partial<NewsArticle> & { title: string; summary: string; content: string }): Promise<NewsArticle> {
+    return this.run((s) => s.upsertNewsArticle(input), () => this.demo.upsertNewsArticle(input));
   }
 
-  async deleteNewsArticle(id: string): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.deleteNewsArticle(id);
-    } catch {
-      // fallback to demo
-    }
-    return this.demo.deleteNewsArticle(id);
+  deleteNewsArticle(id: string): Promise<void> {
+    return this.run((s) => s.deleteNewsArticle(id), () => this.demo.deleteNewsArticle(id));
   }
 
   // ---------- Users & roles ----------
-  async listUsers(): Promise<UserProfile[]> {
-    return this.safeQuery(
-      () => this.supa!.listUsers(),
-      () => this.demo.listUsers(),
-      (arr) => arr.length > 0
-    );
+  listUsers(): Promise<UserProfile[]> {
+    return this.run((s) => s.listUsers(), () => this.demo.listUsers());
   }
 
-  async setUserRoles(userId: string, roles: Role[], actor: { id: string; name: string }): Promise<void> {
-    try {
-      if (this.supa) return await this.supa.setUserRoles(userId, roles, actor);
-    } catch {
-      // fallback
-    }
-    return this.demo.setUserRoles(userId, roles, actor);
+  setUserRoles(userId: string, roles: Role[], actor: { id: string; name: string }): Promise<void> {
+    return this.run((s) => s.setUserRoles(userId, roles, actor), () => this.demo.setUserRoles(userId, roles, actor));
   }
 
-  async inviteUser(input: { email: string; name: string; roles: Role[] }, actor: { id: string; name: string }): Promise<UserProfile> {
-    try {
-      if (this.supa) return await this.supa.inviteUser(input, actor);
-    } catch {
-      // fallback
-    }
-    return this.demo.inviteUser(input, actor);
+  inviteUser(input: { email: string; name: string; roles: Role[] }, actor: { id: string; name: string }): Promise<UserProfile> {
+    return this.run((s) => s.inviteUser(input, actor), () => this.demo.inviteUser(input, actor));
   }
 
   // ---------- Audit ----------
-  async listAuditLogs(limit = 100): Promise<AuditLog[]> {
-    return this.safeQuery(
-      () => this.supa!.listAuditLogs(limit),
-      () => this.demo.listAuditLogs(limit),
-      (arr) => arr.length > 0
-    );
+  listAuditLogs(limit = 100): Promise<AuditLog[]> {
+    return this.run((s) => s.listAuditLogs(limit), () => this.demo.listAuditLogs(limit));
   }
 }

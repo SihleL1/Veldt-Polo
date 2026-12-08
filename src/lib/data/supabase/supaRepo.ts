@@ -17,6 +17,15 @@ import type {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
 
+function slugify(value: string): string {
+  const base = value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return base || `item-${Date.now().toString(36)}`;
+}
+
 function mapSchool(r: Row): School {
   return {
     id: r.id, name: r.name, slug: r.slug, province: r.province, city: r.city,
@@ -67,7 +76,13 @@ export class SupabaseRepo implements AppRepo {
     return data?.[0] ? mapSchool(data[0]) : null;
   }
   async upsertSchool(input: Partial<School> & { name: string }): Promise<School> {
-    const { data, error } = await this.sb().from("schools").upsert(input).select().single();
+    const { id, created_at: _c, updated_at: _u, ...rest } = input;
+    if (id) {
+      const { data, error } = await this.sb().from("schools").update(rest).eq("id", id).select().single();
+      return this.unwrap(data, error, "Update school");
+    }
+    const payload = { ...rest, slug: rest.slug?.trim() || slugify(input.name) };
+    const { data, error } = await this.sb().from("schools").insert(payload).select().single();
     return this.unwrap(data, error, "Save school");
   }
   async archiveSchool(id: string, active: boolean): Promise<void> {
@@ -109,7 +124,12 @@ export class SupabaseRepo implements AppRepo {
     return row ? { team: row as Team, school: (row as Row).school as School } : null;
   }
   async upsertTeam(input: Partial<Team> & { school_id: string; name: string; category: string }): Promise<Team> {
-    const { data, error } = await this.sb().from("teams").upsert(input).select().single();
+    const { id, created_at: _c, updated_at: _u, ...rest } = input;
+    if (id) {
+      const { data, error } = await this.sb().from("teams").update(rest).eq("id", id).select().single();
+      return this.unwrap(data, error, "Update team");
+    }
+    const { data, error } = await this.sb().from("teams").insert(rest).select().single();
     return this.unwrap(data, error, "Save team");
   }
   async archiveTeam(id: string, active: boolean): Promise<void> {
@@ -137,7 +157,12 @@ export class SupabaseRepo implements AppRepo {
     return this.unwrap(data, error, "Load seasons");
   }
   async upsertSeason(input: Partial<Season> & { name: string }): Promise<Season> {
-    const { data, error } = await this.sb().from("seasons").upsert(input).select().single();
+    const { id, created_at: _c, ...rest } = input;
+    if (id) {
+      const { data, error } = await this.sb().from("seasons").update(rest).eq("id", id).select().single();
+      return this.unwrap(data, error, "Update season");
+    }
+    const { data, error } = await this.sb().from("seasons").insert(rest).select().single();
     return this.unwrap(data, error, "Save season");
   }
 
@@ -154,7 +179,13 @@ export class SupabaseRepo implements AppRepo {
     return this.unwrap(data, error, "Load tournament");
   }
   async upsertTournament(input: Partial<Tournament> & { name: string; season_id: string }): Promise<Tournament> {
-    const { data, error } = await this.sb().from("tournaments").upsert(input).select().single();
+    const { id, created_at: _c, updated_at: _u, ...rest } = input;
+    if (id) {
+      const { data, error } = await this.sb().from("tournaments").update(rest).eq("id", id).select().single();
+      return this.unwrap(data, error, "Update tournament");
+    }
+    const payload = { ...rest, slug: rest.slug?.trim() || slugify(input.name) };
+    const { data, error } = await this.sb().from("tournaments").insert(payload).select().single();
     return this.unwrap(data, error, "Save tournament");
   }
   async setTournamentPublished(id: string, published: boolean): Promise<void> {
@@ -336,7 +367,13 @@ export class SupabaseRepo implements AppRepo {
     return this.unwrap(data, error, "Load news");
   }
   async upsertNewsArticle(input: Partial<NewsArticle> & { title: string; summary: string; content: string }): Promise<NewsArticle> {
-    const { data, error } = await this.sb().from("news_articles").upsert(input).select().single();
+    const { id, created_at: _c, ...rest } = input as Partial<NewsArticle> & { created_at?: string; title: string; summary: string; content: string };
+    if (id) {
+      const { data, error } = await this.sb().from("news_articles").update(rest).eq("id", id).select().single();
+      return this.unwrap(data, error, "Update news article");
+    }
+    const payload = { ...rest, slug: rest.slug?.trim() || `${slugify(input.title)}-${Date.now().toString(36).slice(-4)}` };
+    const { data, error } = await this.sb().from("news_articles").insert(payload).select().single();
     return this.unwrap(data, error, "Save news article");
   }
   async deleteNewsArticle(id: string): Promise<void> {

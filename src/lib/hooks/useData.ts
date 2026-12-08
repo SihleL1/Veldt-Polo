@@ -26,7 +26,7 @@ export const qk = {
 
 export const useSchools = () => useQuery({ queryKey: qk.schools, queryFn: () => repo.listSchools() });
 export const useTeams = (filter?: { schoolId?: string; category?: string }) =>
-  useQuery({ queryKey: qk.teams, queryFn: () => repo.listTeams(filter) });
+  useQuery({ queryKey: [...qk.teams, filter ?? {}] as const, queryFn: () => repo.listTeams(filter) });
 export const useSeasons = () => useQuery({ queryKey: qk.seasons, queryFn: () => repo.listSeasons() });
 export const useTournaments = (filter?: { seasonId?: string; publishedOnly?: boolean }) =>
   useQuery({ queryKey: qk.tournaments(filter), queryFn: () => repo.listTournaments(filter) });
