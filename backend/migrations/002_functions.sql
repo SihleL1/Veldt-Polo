@@ -7,7 +7,8 @@ create or replace function has_role(p_role text, p_user uuid default auth.uid())
 returns boolean language sql security definer stable as $$
   select exists (
     select 1 from role_assignments
-    where user_id = p_user and role = p_role
+    where user_id = p_user
+      and (role = p_role or (p_role = 'admin' and role = 'veldt_admin'))
   );
 $$;
 

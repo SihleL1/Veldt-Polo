@@ -403,8 +403,17 @@ export function SiteFooter() {
           <Link to="/login" className="hover:text-mint-400 transition-colors">Sign in</Link>
         </nav>
       </div>
-      <div className="border-t border-white/10 py-5 text-center text-xs text-white/50">
-        © {new Date().getFullYear()} Veldt Analytics. All rights reserved. Data verified across participating South African schools and tournaments.
+      <div className="border-t border-white/10 py-5">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-4 text-xs text-white/55 sm:px-6 md:flex-row">
+          <p className="text-center md:text-left">
+            © {new Date().getFullYear()} Veldt Analytics. All rights reserved. Data verified across participating South African schools and tournaments.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1">
+            <Link to="/privacy" className="hover:text-mint-400 transition-colors">Privacy &amp; POPIA</Link>
+            <Link to="/terms" className="hover:text-mint-400 transition-colors">Terms of Service</Link>
+            <Link to="/refunds" className="hover:text-mint-400 transition-colors">Refund Policy</Link>
+          </div>
+        </div>
       </div>
     </footer>
   );

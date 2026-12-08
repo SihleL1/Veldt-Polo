@@ -61,22 +61,19 @@ export function ErrorState({ message }: { message: string }) {
 export function ModeBanner() {
   if (isSupabaseConfigured()) return null;
   return (
-    <div className="border-b border-mint-500/30 bg-navy-950 text-mint-200">
-      <div className="mx-auto max-w-7xl px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium sm:px-6">
+    <div className="border-b border-navy-800 bg-navy-950 text-cream/85">
+      <div className="mx-auto max-w-7xl px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:px-6">
         <div className="flex items-center gap-2">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-mint-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-mint-500"></span>
-          </span>
+          <Database className="h-3.5 w-3.5 text-mint-400 shrink-0" />
           <span>
-            <strong>2026 Competition Season Active</strong> — Real-time water polo fixtures, live clocks &amp; official ratings. 2021 historical demo data remains available in season filters.
+            <strong className="text-white">Local preview mode</strong> — Connect your Supabase environment keys to enable live database records, member sign-in, and verified Paystack passes.
           </span>
         </div>
         <a
-          href="/admin/imports"
-          className="inline-flex items-center gap-1 font-bold text-mint-400 hover:text-mint-300 underline underline-offset-2"
+          href="/login"
+          className="font-semibold text-mint-400 hover:text-mint-300 underline underline-offset-2"
         >
-          Import 2026 CSV Fixtures →
+          Account &amp; Setup
         </a>
       </div>
     </div>

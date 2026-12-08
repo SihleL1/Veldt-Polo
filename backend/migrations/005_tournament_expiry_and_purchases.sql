@@ -96,12 +96,18 @@ alter table purchases enable row level security;
 alter table news_articles enable row level security;
 
 -- News: Publicly readable
+drop policy if exists news_read on news_articles;
 create policy news_read on news_articles for select using (true);
+
+drop policy if exists news_write on news_articles;
 create policy news_write on news_articles for all using (
+  exists (select 1 from role_assignments where user_id = auth.uid() and role in ('admin', 'veldt_admin'))
+) with check (
   exists (select 1 from role_assignments where user_id = auth.uid() and role in ('admin', 'veldt_admin'))
 );
 
 -- Purchases: Users can only read their own purchase records
+drop policy if exists purchases_user_read on purchases;
 create policy purchases_user_read on purchases for select using (
   user_id = auth.uid() 
   or exists (select 1 from user_profiles where id = auth.uid() and lower(email) = lower(purchases.user_email))
@@ -109,9 +115,14 @@ create policy purchases_user_read on purchases for select using (
 );
 
 -- Tournament Scorekeepers: Admins read/write, Scorekeeper reads own
+drop policy if exists scorekeepers_admin_all on tournament_scorekeepers;
 create policy scorekeepers_admin_all on tournament_scorekeepers for all using (
   exists (select 1 from role_assignments where user_id = auth.uid() and role in ('admin', 'veldt_admin'))
+) with check (
+  exists (select 1 from role_assignments where user_id = auth.uid() and role in ('admin', 'veldt_admin'))
 );
+
+drop policy if exists scorekeepers_self_read on tournament_scorekeepers;
 create policy scorekeepers_self_read on tournament_scorekeepers for select using (
   user_id = auth.uid()
 );

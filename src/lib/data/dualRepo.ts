@@ -44,18 +44,10 @@ export class DualRepo implements AppRepo {
     }
   }
 
-  // Helper to run query on supa and fallback on demo
-  private async safeQuery<T>(supaFn: () => Promise<T>, demoFn: () => Promise<T>, isNonEmpty?: (val: T) => boolean): Promise<T> {
+  // Helper to run query strictly on Supabase when configured; uses local demo repo only when unconfigured.
+  private async safeQuery<T>(supaFn: () => Promise<T>, demoFn: () => Promise<T>, _isNonEmpty?: (val: T) => boolean): Promise<T> {
     if (this.supa) {
-      try {
-        const res = await supaFn();
-        if (isNonEmpty ? isNonEmpty(res) : (res !== null && res !== undefined)) {
-          return res;
-        }
-      } catch (err) {
-        // Table not migrated yet or query failed - fall through to demo
-        console.debug("Supabase query returned error, falling back to demo:", err);
-      }
+      return supaFn();
     }
     return demoFn();
   }

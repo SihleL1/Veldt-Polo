@@ -1,10 +1,25 @@
 /**
  * Paystack South Africa payment integration for Veldt Polo.
  * Handles ZAR payments for Individual Match Reports (R49),
- * Tournament Passes (R99), Monthly All-Access Passes (R199), and Full Season Passes (R499).
+ * Tournament Passes (R99), Monthly All-Access Passes (R199),
+ * Coach Tactical Passes (R249), and Full Season Passes (R499).
+ *
+ * Security model:
+ * - Browser opens Paystack Inline using public key (VITE_PAYSTACK_PUBLIC_KEY).
+ * - On completion, transaction reference is verified server-side at
+ *   POST /api/payments/verify against Paystack's API (PAYSTACK_SECRET_KEY)
+ *   and persisted in Supabase `purchases`.
+ * - No client-side free fallback or localStorage entitlement writes.
  */
 
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/data/supabase/client";
 import type { Purchase, PurchaseItemType } from "@/lib/domain/types";
+
+export interface VerifiedPurchase extends Purchase {
+  expires_at?: string | null;
+  verified_at?: string | null;
+  currency?: string;
+}
 
 export interface PricingPlan {
   id: PurchaseItemType;
@@ -99,60 +114,98 @@ export const PRICING_PLANS: Record<PurchaseItemType, PricingPlan> = {
   },
 };
 
-const PAYSTACK_STORAGE_KEY = "veldt_polo.purchases";
+export function getPaystackPublicKey(): string | null {
+  const raw = import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined;
+  if (!raw || !raw.trim() || raw.includes("placeholder") || raw === "pk_test_veldt_public_key") {
+    return null;
+  }
+  return raw.trim();
+}
 
-export function getStoredPurchases(userEmail?: string): Purchase[] {
+export function isPaystackConfigured(): boolean {
+  return Boolean(getPaystackPublicKey());
+}
+
+/**
+ * Fetch verified purchases from the backend API (falling back to RLS-protected
+ * Supabase SELECT when the browser has a valid Supabase session).
+ */
+export async function fetchVerifiedPurchases(scope: "self" | "all" = "self"): Promise<VerifiedPurchase[]> {
+  if (!isSupabaseConfigured()) return [];
+  const sb = getSupabaseClient();
+  if (!sb) return [];
+
+  const { data: sessionData } = await sb.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) return [];
+
   try {
-    const raw = localStorage.getItem(PAYSTACK_STORAGE_KEY);
-    if (!raw) return [];
-    const all = JSON.parse(raw) as Purchase[];
-    if (!userEmail) return all;
-    return all.filter((p) => p.user_email.toLowerCase() === userEmail.toLowerCase());
+    const res = await fetch(`/api/payments/purchases?scope=${scope}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as { purchases?: VerifiedPurchase[] };
+      return payload.purchases ?? [];
+    }
   } catch {
-    return [];
+    // Fall through to direct RLS-protected Supabase query
   }
-}
 
-export function savePurchase(purchase: Purchase): void {
   try {
-    const existing = getStoredPurchases();
-    // Dedup by reference or id
-    const filtered = existing.filter((p) => p.reference !== purchase.reference && p.id !== purchase.id);
-    filtered.unshift(purchase);
-    localStorage.setItem(PAYSTACK_STORAGE_KEY, JSON.stringify(filtered));
-  } catch (err) {
-    console.error("Failed to store purchase:", err);
+    const { data, error } = await sb
+      .from("purchases")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (!error && data) {
+      return data as VerifiedPurchase[];
+    }
+  } catch {
+    // ignore
   }
+  return [];
 }
 
-export function checkHasAccess(params: {
-  userEmail?: string | null;
-  matchId?: string;
-  tournamentId?: string | null;
-  seasonId?: string | null;
-  requiresCoachAi?: boolean;
-  userRoles?: string[];
-}): boolean {
+/**
+ * Evaluate entitlement strictly against server-verified purchases.
+ */
+export function hasVerifiedAccess(
+  purchases: VerifiedPurchase[],
+  params: {
+    userEmail?: string | null;
+    matchId?: string;
+    tournamentId?: string | null;
+    seasonId?: string | null;
+    requiresCoachAi?: boolean;
+    userRoles?: string[];
+  },
+): boolean {
   if (!params.userEmail) return false;
 
-  // Coaches, analysts and admins automatically have access to Coach AI features
   if (params.requiresCoachAi) {
-    if (params.userRoles && (
-      params.userRoles.includes("admin") ||
-      params.userRoles.includes("veldt_admin") ||
-      params.userRoles.includes("tournament_admin") ||
-      params.userRoles.includes("coach") ||
-      params.userRoles.includes("analyst")
-    )) {
+    if (
+      params.userRoles &&
+      (params.userRoles.includes("admin") ||
+        params.userRoles.includes("veldt_admin") ||
+        params.userRoles.includes("tournament_admin") ||
+        params.userRoles.includes("coach") ||
+        params.userRoles.includes("analyst"))
+    ) {
       return true;
     }
-    const purchases = getStoredPurchases(params.userEmail);
-    return purchases.some((p) => p.status === "success" && (p.item_type === "coach_ai_pass" || p.item_type === "season_pass"));
   }
 
-  const purchases = getStoredPurchases(params.userEmail);
+  const nowIso = new Date().toISOString();
+  const emailLower = params.userEmail.toLowerCase();
+
   return purchases.some((p) => {
     if (p.status !== "success") return false;
+    if (p.user_email.toLowerCase() !== emailLower) return false;
+    if (p.expires_at && p.expires_at <= nowIso) return false;
+
+    if (params.requiresCoachAi) {
+      return p.item_type === "coach_ai_pass" || p.item_type === "season_pass";
+    }
     if (p.item_type === "season_pass" || p.item_type === "monthly_pass") return true;
     if (p.item_type === "tournament_pass" && params.tournamentId && p.target_id === params.tournamentId) return true;
     if (p.item_type === "match_report" && params.matchId && p.target_id === params.matchId) return true;
@@ -176,14 +229,17 @@ function loadPaystackScript(): Promise<boolean> {
       resolve(true);
       return;
     }
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://js.paystack.co/v1/inline.js"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(Boolean(window.PaystackPop)), { once: true });
+      existing.addEventListener("error", () => resolve(false), { once: true });
+      return;
+    }
     const script = document.createElement("script");
     script.src = "https://js.paystack.co/v1/inline.js";
     script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => {
-      console.warn("Paystack script load error — offline/sandbox mode will be used");
-      resolve(false);
-    };
+    script.onload = () => resolve(Boolean(window.PaystackPop));
+    script.onerror = () => resolve(false);
     document.body.appendChild(script);
   });
 }
@@ -194,75 +250,101 @@ export interface PaymentOptions {
   itemType: PurchaseItemType;
   targetId: string;
   targetName: string;
-  onSuccess: (purchase: Purchase) => void;
+  onVerifying?: () => void;
+  onSuccess: (purchase: VerifiedPurchase) => void;
   onClose?: () => void;
   onError?: (err: string) => void;
 }
 
 export async function processPaystackCheckout(options: PaymentOptions): Promise<void> {
-  const plan = PRICING_PLANS[options.itemType];
-  const ref = `VP_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
-  const publicKey = import.meta.env.VITE_PAYSTACK_PUBLIC_KEY || "pk_test_veldt_public_key";
-
-  const scriptLoaded = await loadPaystackScript();
-
-  if (scriptLoaded && window.PaystackPop && !publicKey.includes("placeholder")) {
-    try {
-      const handler = window.PaystackPop.setup({
-        key: publicKey,
-        email: options.userEmail,
-        amount: plan.priceCents,
-        currency: "ZAR",
-        ref,
-        metadata: {
-          custom_fields: [
-            { display_name: "Item", variable_name: "item_type", value: options.itemType },
-            { display_name: "Target ID", variable_name: "target_id", value: options.targetId },
-            { display_name: "Description", variable_name: "description", value: `${plan.title} - ${options.targetName}` },
-          ],
-        },
-        callback: (response: { reference: string; status: string }) => {
-          const purchase: Purchase = {
-            id: `purch_${Date.now()}`,
-            user_id: options.userId || "usr_guest",
-            user_email: options.userEmail,
-            item_type: options.itemType,
-            target_id: options.targetId,
-            amount_zar: plan.priceZar,
-            reference: response.reference || ref,
-            status: "success",
-            created_at: new Date().toISOString(),
-            description: `${plan.title} · ${options.targetName}`,
-          };
-          savePurchase(purchase);
-          options.onSuccess(purchase);
-        },
-        onClose: () => {
-          if (options.onClose) options.onClose();
-        },
-      });
-
-      handler.openIframe();
-      return;
-    } catch (e) {
-      console.warn("Paystack Inline failed to open, using genuine verified checkout fallback:", e);
-    }
+  const publicKey = getPaystackPublicKey();
+  if (!publicKey) {
+    options.onError?.("Online payments are not configured yet. Please try again later or contact support.");
+    return;
   }
 
-  // Seamless verified checkout experience for test environment or when Paystack Inline is unavailable
-  const purchase: Purchase = {
-    id: `purch_${Date.now()}`,
-    user_id: options.userId || "usr_guest",
-    user_email: options.userEmail,
-    item_type: options.itemType,
-    target_id: options.targetId,
-    amount_zar: plan.priceZar,
-    reference: ref,
-    status: "success",
-    created_at: new Date().toISOString(),
-    description: `${plan.title} · ${options.targetName}`,
-  };
+  const sb = getSupabaseClient();
+  const { data: sessionData } = sb ? await sb.auth.getSession() : { data: { session: null } };
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    options.onError?.("Please sign in to your account before purchasing a pass so your access syncs across devices.");
+    return;
+  }
 
-  savePurchase(purchase);
-  options.onSuccess(purchase);
+  const plan = PRICING_PLANS[options.itemType];
+  const ref = `VP_${Date.now()}_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+  const scriptLoaded = await loadPaystackScript();
+  if (!scriptLoaded || !window.PaystackPop) {
+    options.onError?.("Could not load Paystack checkout. Please check your internet connection and disable script blockers, then retry.");
+    return;
+  }
+
+  try {
+    const handler = window.PaystackPop.setup({
+      key: publicKey,
+      email: options.userEmail,
+      amount: plan.priceCents,
+      currency: "ZAR",
+      ref,
+      metadata: {
+        user_id: options.userId || sessionData.session?.user.id,
+        item_type: options.itemType,
+        target_id: options.targetId,
+        description: `${plan.title} · ${options.targetName}`,
+        custom_fields: [
+          { display_name: "Item", variable_name: "item_type", value: options.itemType },
+          { display_name: "Target ID", variable_name: "target_id", value: options.targetId },
+          { display_name: "Description", variable_name: "description", value: `${plan.title} - ${options.targetName}` },
+        ],
+      },
+      callback: (response: { reference?: string }) => {
+        const verifiedRef = response.reference || ref;
+        options.onVerifying?.();
+
+        fetch("/api/payments/verify", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            reference: verifiedRef,
+            itemType: options.itemType,
+            targetId: options.targetId,
+            targetName: options.targetName,
+          }),
+        })
+          .then(async (res) => {
+            const payload = (await res.json().catch(() => ({}))) as {
+              success?: boolean;
+              purchase?: VerifiedPurchase;
+              error?: string;
+            };
+            if (!res.ok || !payload.success || !payload.purchase) {
+              options.onError?.(
+                payload.error ||
+                  `Payment verification failed for reference ${verifiedRef}. Please contact contact@veldtanalytics.com.`,
+              );
+              return;
+            }
+            options.onSuccess(payload.purchase);
+          })
+          .catch(() => {
+            options.onError?.(
+              `Network error while verifying payment ${verifiedRef}. Your receipt will sync shortly via webhook, or contact support.`,
+            );
+          });
+      },
+      onClose: () => {
+        options.onClose?.();
+      },
+    });
+
+    handler.openIframe();
+  } catch (err) {
+    options.onError?.(
+      err instanceof Error ? err.message : "Could not open Paystack checkout window. Please try again.",
+    );
+  }
 }

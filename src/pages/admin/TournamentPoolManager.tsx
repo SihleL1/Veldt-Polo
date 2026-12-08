@@ -295,7 +295,7 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                     size="sm"
                     disabled={busy}
                     onClick={handleGeneratePoolFixtures}
-                    className="bg-aqua-500 text-xs font-bold text-navy-950 hover:bg-aqua-400"
+                    className="bg-mint-400 text-xs font-bold text-navy-950 hover:bg-mint-300"
                     title="Generate all round-robin pool fixtures for this tournament"
                   >
                     <Play className="mr-1.5 h-3.5 w-3.5" />
@@ -425,7 +425,7 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                       size="sm"
                       onClick={handleGenerateBracket}
                       disabled={busy}
-                      className="bg-aqua-500 font-bold text-navy-950 hover:bg-aqua-400"
+                      className="bg-mint-400 font-bold text-navy-950 hover:bg-mint-300"
                     >
                       <Plus className="mr-1.5 h-3.5 w-3.5" />
                       Generate Bracket Fixtures
@@ -632,7 +632,7 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
               <Button
                 onClick={handleSaveEntryEdit}
                 disabled={busy}
-                className="bg-aqua-500 font-bold text-navy-950 hover:bg-aqua-400"
+                className="bg-mint-400 font-bold text-navy-950 hover:bg-mint-300"
               >
                 Save Assignment
               </Button>

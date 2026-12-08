@@ -1,12 +1,17 @@
-import { useState } from "react";
-import { Shield, Target, Users, BookOpen, Send, Lock, CheckCircle2, AlertTriangle, ArrowRight, Download } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Shield, Target, BookOpen, Send, Lock, CheckCircle2, AlertTriangle } from "lucide-react";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth";
 import { useMatches, useSchools } from "@/lib/hooks/useData";
-import { checkHasAccess, processPaystackCheckout } from "@/lib/payments/paystack";
+import {
+  fetchVerifiedPurchases,
+  hasVerifiedAccess,
+  processPaystackCheckout,
+  type VerifiedPurchase,
+} from "@/lib/payments/paystack";
 import {
   generateOpponentScouting,
   generateMatchDebrief,
@@ -39,45 +44,73 @@ export default function DashboardAICoach() {
   ]);
   const [askingAssistant, setAskingAssistant] = useState(false);
 
-  // Check access permission (coaches, analysts, admins or accounts with paid coach_ai_pass)
-  const [purchasedUnlocked, setPurchasedUnlocked] = useState(false);
-  const hasAccess =
-    purchasedUnlocked ||
-    checkHasAccess({
-      userEmail: user?.email,
-      requiresCoachAi: true,
-      userRoles: user?.roles,
-    });
+  // Check access permission (coaches, analysts, admins or accounts with server-verified coach_ai_pass)
+  const [purchases, setPurchases] = useState<VerifiedPurchase[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [paymentStage, setPaymentStage] = useState<"idle" | "opening" | "verifying">("idle");
 
-  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    if (!user?.email) {
+      setPurchases([]);
+      return;
+    }
+    fetchVerifiedPurchases("self")
+      .then((list) => {
+        if (mounted) setPurchases(list);
+      })
+      .catch(() => {
+        if (mounted) setPurchases([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [user?.email, refreshKey]);
+
+  const hasAccess = hasVerifiedAccess(purchases, {
+    userEmail: user?.email,
+    requiresCoachAi: true,
+    userRoles: user?.roles,
+  });
+
+  const isProcessingPayment = paymentStage !== "idle";
 
   const myTeamName = user?.school_id
     ? schools?.find((s) => s.id === user.school_id)?.name ?? "Selborne College"
     : "Selborne College";
 
-  // Handle Paystack Checkout for Coach AI Pass
+  // Handle Paystack Checkout for Coach Tactical Pass
   const handleUnlockPass = async () => {
-    setIsProcessingPayment(true);
+    if (!user?.email) {
+      toast.error("Please sign in to your account before purchasing a pass.");
+      return;
+    }
+    setPaymentStage("opening");
     try {
       await processPaystackCheckout({
-        userEmail: user?.email || "coach@demo.swpza",
-        userId: user?.id,
+        userEmail: user.email,
+        userId: user.id,
         itemType: "coach_ai_pass",
         targetId: "coach_ai_suite",
         targetName: "Coach Tactical Pass",
-        onSuccess: () => {
-          setIsProcessingPayment(false);
-          setPurchasedUnlocked(true);
-          toast.success("Coach Tactical Pass successfully activated via Paystack!");
+        onVerifying: () => {
+          setPaymentStage("verifying");
+          toast.message("Verifying payment with Paystack…");
         },
-        onClose: () => setIsProcessingPayment(false),
+        onSuccess: (purchase) => {
+          setPaymentStage("idle");
+          setPurchases((prev) => [purchase, ...prev]);
+          setRefreshKey((k) => k + 1);
+          toast.success("Coach Tactical Pass verified and activated.");
+        },
+        onClose: () => setPaymentStage("idle"),
         onError: (err) => {
-          setIsProcessingPayment(false);
+          setPaymentStage("idle");
           toast.error(err);
         },
       });
     } catch {
-      setIsProcessingPayment(false);
+      setPaymentStage("idle");
     }
   };
 
@@ -138,12 +171,16 @@ export default function DashboardAICoach() {
           });
         }
       );
-    } catch {
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Tactical analysis unavailable at the moment. Please verify connection and try again.";
       setAssistantMessages((prev) => {
         const copy = [...prev];
         copy[copy.length - 1] = {
           sender: "ai",
-          text: "Tactical analysis unavailable at the moment. Please verify connection and try again.",
+          text: msg,
         };
         return copy;
       });
@@ -198,7 +235,11 @@ export default function DashboardAICoach() {
                 disabled={isProcessingPayment}
                 className="mt-4 w-full bg-mint-400 font-bold text-navy-950 hover:bg-mint-300 shadow-md"
               >
-                {isProcessingPayment ? "Opening Paystack…" : "Activate with Paystack"}
+                {paymentStage === "verifying"
+                  ? "Verifying Payment…"
+                  : paymentStage === "opening"
+                    ? "Opening Paystack…"
+                    : "Activate with Paystack"}
               </Button>
             </div>
           </div>

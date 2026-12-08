@@ -27,6 +27,7 @@ create table if not exists schools (
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
+drop trigger if exists schools_updated_at on schools;
 create trigger schools_updated_at before update on schools
   for each row execute function set_updated_at();
 
@@ -44,6 +45,7 @@ create table if not exists teams (
 );
 create index if not exists teams_school_idx on teams(school_id);
 create index if not exists teams_category_idx on teams(category);
+drop trigger if exists teams_updated_at on teams;
 create trigger teams_updated_at before update on teams
   for each row execute function set_updated_at();
 
@@ -78,6 +80,7 @@ create table if not exists tournaments (
   updated_at         timestamptz not null default now()
 );
 create index if not exists tournaments_season_idx on tournaments(season_id);
+drop trigger if exists tournaments_updated_at on tournaments;
 create trigger tournaments_updated_at before update on tournaments
   for each row execute function set_updated_at();
 
@@ -134,6 +137,7 @@ create index if not exists matches_status_idx on matches(status);
 create index if not exists matches_home_idx on matches(home_team_id);
 create index if not exists matches_away_idx on matches(away_team_id);
 create index if not exists matches_scheduled_idx on matches(scheduled_at);
+drop trigger if exists matches_updated_at on matches;
 create trigger matches_updated_at before update on matches
   for each row execute function set_updated_at();
 
@@ -216,9 +220,32 @@ create table if not exists ranking_snapshots (
   config_version integer not null,
   calculated_at  timestamptz not null default now(),
   published      boolean not null default false,
-  rows           jsonb not null        -- RankingRow[] as computed by the tested engine
+  rows           jsonb not null default '[]'::jsonb
 );
 create index if not exists snapshots_lookup_idx on ranking_snapshots(season_id, category, calculated_at desc);
+
+create table if not exists ranking_snapshot_rows (
+  id                   uuid primary key default gen_random_uuid(),
+  snapshot_id          uuid not null references ranking_snapshots(id) on delete cascade,
+  team_id              uuid not null references teams(id) on delete cascade,
+  games_played         integer not null default 0,
+  wins                 integer not null default 0,
+  draws                integer not null default 0,
+  losses               integer not null default 0,
+  adjusted_win_rate    numeric not null default 0,
+  goals_for            integer not null default 0,
+  goals_against        integer not null default 0,
+  goal_difference      integer not null default 0,
+  gf_per_game          numeric not null default 0,
+  ga_per_game          numeric not null default 0,
+  offensive_efficiency numeric not null default 0,
+  defensive_efficiency numeric not null default 0,
+  score                numeric not null default 0,
+  rank                 integer not null default 0,
+  eligibility          text not null default 'eligible',
+  unique (snapshot_id, team_id)
+);
+create index if not exists snapshot_rows_snapshot_idx on ranking_snapshot_rows(snapshot_id, rank);
 
 -- ---------- users & roles ----------
 create table if not exists user_profiles (
@@ -232,7 +259,7 @@ create table if not exists user_profiles (
 create table if not exists role_assignments (
   id        uuid primary key default gen_random_uuid(),
   user_id   uuid not null references user_profiles(id) on delete cascade,
-  role      text not null check (role in ('admin','tournament_admin','scorekeeper','coach','analyst')),
+  role      text not null check (role in ('veldt_admin','admin','tournament_admin','scorekeeper','coach','analyst')),
   granted_by text,
   unique (user_id, role)
 );

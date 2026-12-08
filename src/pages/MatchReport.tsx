@@ -12,7 +12,7 @@ import { repo } from "@/lib/data";
 import { useMatch } from "@/lib/hooks/useData";
 import type { MatchEvent } from "@/lib/domain/types";
 import { useAuth } from "@/lib/auth";
-import { checkHasAccess } from "@/lib/payments/paystack";
+import { fetchVerifiedPurchases, hasVerifiedAccess, type VerifiedPurchase } from "@/lib/payments/paystack";
 import { PaymentModal } from "@/components/shared/PaymentModal";
 import { OfficialMatchReportModal } from "@/components/reports/OfficialMatchReportModal";
 
@@ -21,6 +21,7 @@ export default function MatchReport() {
   const { data: match, isLoading } = useMatch(id ?? "");
   const { user, isVeldtAdmin, hasRole } = useAuth();
   const [events, setEvents] = useState<MatchEvent[] | null>(null);
+  const [purchases, setPurchases] = useState<VerifiedPurchase[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [officialCardOpen, setOfficialCardOpen] = useState(false);
@@ -42,11 +43,29 @@ export default function MatchReport() {
     };
   }, [id, refreshKey]);
 
+  useEffect(() => {
+    let mounted = true;
+    if (!user?.email) {
+      setPurchases([]);
+      return;
+    }
+    fetchVerifiedPurchases("self")
+      .then((list) => {
+        if (mounted) setPurchases(list);
+      })
+      .catch(() => {
+        if (mounted) setPurchases([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [user?.email, refreshKey]);
+
   if (isLoading) return <div className="min-h-screen bg-cream"><SiteHeader /><LoadingState /></div>;
   if (!match) return <div className="min-h-screen bg-cream"><SiteHeader /><main className="mx-auto max-w-3xl px-4 py-16"><ErrorState message="Match not found." /></main><SiteFooter /></div>;
 
   const isOperator = isVeldtAdmin || hasRole("admin", "coach", "analyst");
-  const isPurchased = checkHasAccess({
+  const isPurchased = hasVerifiedAccess(purchases, {
     userEmail: user?.email,
     matchId: match.id,
     tournamentId: match.tournament_id,

@@ -21,6 +21,7 @@ import SchoolProfile from "./pages/SchoolProfile";
 import TeamProfile from "./pages/TeamProfile";
 import MatchReport from "./pages/MatchReport";
 import News from "./pages/News";
+import { PrivacyPolicy, TermsOfService, RefundPolicy } from "./pages/Legal";
 
 // Auth
 import Login from "./pages/Login";
@@ -87,6 +88,11 @@ const App = () => (
             <Route path="/schools/:slug" element={<SchoolProfile />} />
             <Route path="/teams/:id" element={<TeamProfile />} />
             <Route path="/matches/:id" element={<MatchReport />} />
+
+            {/* Legal */}
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+            <Route path="/terms" element={<TermsOfService />} />
+            <Route path="/refunds" element={<RefundPolicy />} />
 
             {/* Auth */}
             <Route path="/login" element={<Login />} />

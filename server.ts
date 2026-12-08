@@ -1,8 +1,12 @@
+import crypto from "crypto";
 import express from "express";
+import type { Request, Response, NextFunction } from "express";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import { createClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { WebSocketServer, WebSocket } from "ws";
 // Domain types & Standings Engine inlined to keep server.ts 100% self-contained
 // for zero-dependency native Node.js ESM execution under `node server.ts`.
@@ -513,7 +517,175 @@ const app = express();
 const server = http.createServer(app);
 const port = parseInt(process.env.PORT || "3000", 10);
 
-app.use(express.json({ limit: "10mb" }));
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+  authUser?: AuthenticatedUser;
+}
+
+interface AuthenticatedUser {
+  id: string;
+  email: string;
+  roles: string[];
+}
+
+const FOUNDER_ADMIN_EMAILS = new Set([
+  "contact@veldtanalytics.com",
+  "admin@veldtanalytics.com",
+  "admin@veldtpolo.co.za",
+  "admin@swpza.org",
+]);
+
+interface ServerPricingPlan {
+  id: "match_report" | "tournament_pass" | "monthly_pass" | "season_pass" | "coach_ai_pass";
+  title: string;
+  priceZar: number;
+  priceCents: number;
+  durationDays?: number;
+}
+
+const SERVER_PRICING_PLANS: Record<ServerPricingPlan["id"], ServerPricingPlan> = {
+  match_report: { id: "match_report", title: "Individual Match Report", priceZar: 49, priceCents: 4900 },
+  tournament_pass: { id: "tournament_pass", title: "Tournament Pass", priceZar: 99, priceCents: 9900 },
+  monthly_pass: { id: "monthly_pass", title: "Monthly All-Access Pass", priceZar: 199, priceCents: 19900, durationDays: 31 },
+  coach_ai_pass: { id: "coach_ai_pass", title: "Coach Tactical Pass", priceZar: 249, priceCents: 24900, durationDays: 31 },
+  season_pass: { id: "season_pass", title: "National Season Pass", priceZar: 499, priceCents: 49900 },
+};
+
+const PAYSTACK_REF_REGEX = /^[A-Za-z0-9._-]{6,120}$/;
+
+function getSupabaseUrl(): string | null {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  return url && url.startsWith("http") ? url : null;
+}
+
+function getSupabaseAdmin(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key || key.includes("placeholder")) return null;
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+function getSupabaseAuthVerifier(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  if (!url || !key || key.includes("placeholder")) return null;
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+function getPaystackSecretKey(): string | null {
+  const key = process.env.PAYSTACK_SECRET_KEY;
+  if (!key || key.includes("placeholder") || key.trim().length < 10) return null;
+  return key.trim();
+}
+
+function extractBearerToken(authHeader: string | undefined): string | null {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  return token.length > 0 ? token : null;
+}
+
+async function resolveAuthenticatedUser(token: string | null): Promise<{ user: AuthenticatedUser | null; configured: boolean }> {
+  const verifier = getSupabaseAuthVerifier();
+  if (!verifier) return { user: null, configured: false };
+  if (!token) return { user: null, configured: true };
+
+  const { data, error } = await verifier.auth.getUser(token);
+  if (error || !data.user || !data.user.email) {
+    return { user: null, configured: true };
+  }
+
+  const email = data.user.email.toLowerCase();
+  const roles = new Set<string>();
+  if (FOUNDER_ADMIN_EMAILS.has(email)) {
+    roles.add("veldt_admin");
+    roles.add("admin");
+  }
+
+  const adminClient = getSupabaseAdmin() || verifier;
+  try {
+    const { data: roleRows } = await adminClient
+      .from("role_assignments")
+      .select("role")
+      .eq("user_id", data.user.id);
+    for (const row of (roleRows ?? []) as Array<{ role?: string }>) {
+      if (row.role) roles.add(row.role);
+    }
+  } catch {
+    // Role lookup failure defaults to least privilege
+  }
+
+  return {
+    configured: true,
+    user: { id: data.user.id, email, roles: Array.from(roles) },
+  };
+}
+
+async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req.headers.authorization);
+  const { user, configured } = await resolveAuthenticatedUser(token);
+  if (!configured) {
+    return res.status(503).json({ error: "Authentication service is not configured. Add Supabase credentials in server secrets." });
+  }
+  if (!user) {
+    return res.status(401).json({ error: "Sign in required to access this endpoint." });
+  }
+  (req as RawBodyRequest).authUser = user;
+  return next();
+}
+
+function requireRoles(allowed: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as RawBodyRequest).authUser;
+    if (!user) return res.status(401).json({ error: "Sign in required." });
+    const hasAccess = allowed.some((role) => user.roles.includes(role));
+    if (!hasAccess) {
+      return res.status(403).json({ error: "You do not have permission to perform this action." });
+    }
+    return next();
+  };
+}
+
+async function userHasTacticalAccess(user: AuthenticatedUser): Promise<boolean> {
+  const staffRoles = ["admin", "veldt_admin", "tournament_admin", "coach", "analyst"];
+  if (staffRoles.some((r) => user.roles.includes(r))) return true;
+
+  const adminClient = getSupabaseAdmin();
+  if (!adminClient) return false;
+  try {
+    const nowIso = new Date().toISOString();
+    const { data } = await adminClient
+      .from("purchases")
+      .select("id, expires_at")
+      .ilike("user_email", user.email)
+      .eq("status", "success")
+      .in("item_type", ["coach_ai_pass", "season_pass"])
+      .limit(10);
+    return ((data ?? []) as Array<{ expires_at?: string | null }>).some(
+      (row) => !row.expires_at || row.expires_at > nowIso
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function requireTacticalAccess(req: Request, res: Response, next: NextFunction) {
+  const user = (req as RawBodyRequest).authUser;
+  if (!user) return res.status(401).json({ error: "Sign in required." });
+  const allowed = await userHasTacticalAccess(user);
+  if (!allowed) {
+    return res.status(403).json({ error: "An active Coach Tactical Pass, Season Pass, or staff role is required." });
+  }
+  return next();
+}
+
+app.use(
+  express.json({
+    limit: "10mb",
+    verify: (req, _res, buf) => {
+      (req as RawBodyRequest).rawBody = buf;
+    },
+  })
+);
 
 // Initialize server-side Gemini client using GEMINI_API_KEY from environment
 function getGeminiClient(): GoogleGenAI | null {
@@ -526,16 +698,235 @@ function getGeminiClient(): GoogleGenAI | null {
 
 // Health check endpoint
 app.get("/api/health", (_req, res) => {
-  const hasKey = Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.includes("placeholder"));
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.includes("placeholder"));
+  const hasSupabase = Boolean(getSupabaseUrl() && (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY));
+  const hasPaystack = Boolean(getPaystackSecretKey());
   res.json({
     status: "ok",
-    service: "Veldt Polo Engine",
-    geminiServerSide: hasKey ? "configured" : "fallback_heuristic",
+    service: "Veldt Polo",
+    supabaseConfigured: hasSupabase,
+    paystackConfigured: hasPaystack,
+    geminiConfigured: hasGemini,
   });
 });
 
+// 0. Server-Verified Paystack South Africa Payments & Webhook
+app.post("/api/payments/verify", requireAuth, async (req, res) => {
+  const user = (req as RawBodyRequest).authUser!;
+  const secretKey = getPaystackSecretKey();
+  if (!secretKey) {
+    return res.status(503).json({ error: "Paystack server verification is not configured. Set PAYSTACK_SECRET_KEY in server secrets." });
+  }
+
+  const adminClient = getSupabaseAdmin();
+  if (!adminClient) {
+    return res.status(503).json({ error: "Database service role is not configured. Set SUPABASE_SERVICE_ROLE_KEY in server secrets." });
+  }
+
+  const { reference, itemType, targetId, targetName } = req.body ?? {};
+  if (typeof reference !== "string" || !PAYSTACK_REF_REGEX.test(reference)) {
+    return res.status(400).json({ error: "Invalid Paystack transaction reference." });
+  }
+  if (typeof itemType !== "string" || !(itemType in SERVER_PRICING_PLANS)) {
+    return res.status(400).json({ error: "Invalid pass tier selected." });
+  }
+  if (typeof targetId !== "string" || targetId.trim().length === 0 || targetId.length > 160) {
+    return res.status(400).json({ error: "A valid targetId is required." });
+  }
+
+  const plan = SERVER_PRICING_PLANS[itemType as ServerPricingPlan["id"]];
+
+  try {
+    const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        Accept: "application/json",
+      },
+    });
+
+    if (!verifyRes.ok) {
+      return res.status(502).json({ error: "Unable to verify transaction with Paystack. Please contact support with your reference." });
+    }
+
+    const payload = (await verifyRes.json()) as {
+      status?: boolean;
+      data?: {
+        status?: string;
+        amount?: number;
+        currency?: string;
+        reference?: string;
+        customer?: { email?: string };
+      };
+    };
+
+    const tx = payload.data;
+    if (!payload.status || !tx || tx.status !== "success") {
+      return res.status(402).json({ error: "Payment has not been completed or was declined by Paystack." });
+    }
+    if (tx.currency !== "ZAR") {
+      return res.status(400).json({ error: `Unexpected currency (${tx.currency || "unknown"}). ZAR is required.` });
+    }
+    if (tx.amount !== plan.priceCents) {
+      return res.status(400).json({ error: `Verified payment amount does not match ${plan.title} (R${plan.priceZar}).` });
+    }
+
+    const verifiedAt = new Date().toISOString();
+    const expiresAt = plan.durationDays
+      ? new Date(Date.now() + plan.durationDays * 24 * 60 * 60 * 1000).toISOString()
+      : null;
+    const cleanTargetName = typeof targetName === "string" && targetName.trim().length > 0
+      ? targetName.trim().slice(0, 180)
+      : targetId.trim();
+
+    const record = {
+      user_id: user.id,
+      user_email: user.email,
+      item_type: plan.id,
+      target_id: targetId.trim(),
+      amount_zar: plan.priceZar,
+      currency: "ZAR",
+      reference: tx.reference || reference,
+      status: "success",
+      description: `${plan.title} · ${cleanTargetName}`,
+      verified_at: verifiedAt,
+      expires_at: expiresAt,
+    };
+
+    const { data: saved, error: dbErr } = await adminClient
+      .from("purchases")
+      .upsert(record, { onConflict: "reference" })
+      .select("*")
+      .single();
+
+    if (dbErr) {
+      console.error("Failed to persist verified purchase:", dbErr);
+      return res.status(500).json({ error: "Payment verified with Paystack, but saving entitlement failed. Contact support with your reference." });
+    }
+
+    return res.json({ success: true, purchase: saved });
+  } catch (err) {
+    console.error("Paystack verification error:", err);
+    return res.status(502).json({ error: "Error communicating with Paystack verification service." });
+  }
+});
+
+app.post("/api/payments/webhook", async (req, res) => {
+  const secretKey = getPaystackSecretKey();
+  if (!secretKey) {
+    return res.status(503).json({ error: "Webhook verification not configured." });
+  }
+
+  const signature = req.headers["x-paystack-signature"];
+  const rawBody = (req as RawBodyRequest).rawBody;
+  if (typeof signature !== "string" || !rawBody) {
+    return res.status(400).json({ error: "Missing signature or payload." });
+  }
+
+  const expectedHash = crypto.createHmac("sha512", secretKey).update(rawBody).digest("hex");
+  const sigBuf = Buffer.from(signature, "utf8");
+  const expBuf = Buffer.from(expectedHash, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return res.status(401).json({ error: "Invalid webhook signature." });
+  }
+
+  const event = req.body as {
+    event?: string;
+    data?: {
+      reference?: string;
+      status?: string;
+      amount?: number;
+      currency?: string;
+      customer?: { email?: string };
+      metadata?: {
+        user_id?: string;
+        item_type?: string;
+        target_id?: string;
+        description?: string;
+        custom_fields?: Array<{ variable_name?: string; value?: string }>;
+      };
+    };
+  };
+
+  if (event.event === "charge.success" && event.data?.status === "success") {
+    const adminClient = getSupabaseAdmin();
+    if (!adminClient) {
+      return res.status(503).json({ error: "Database service role not configured." });
+    }
+
+    const tx = event.data;
+    const fields = tx.metadata?.custom_fields ?? [];
+    const fieldVal = (name: string) => fields.find((f) => f.variable_name === name)?.value;
+
+    const itemTypeRaw = tx.metadata?.item_type || fieldVal("item_type") || "";
+    const targetId = tx.metadata?.target_id || fieldVal("target_id") || "general";
+    const descriptionRaw = tx.metadata?.description || fieldVal("description");
+    const email = tx.customer?.email?.toLowerCase();
+    const reference = tx.reference;
+
+    if (
+      reference &&
+      PAYSTACK_REF_REGEX.test(reference) &&
+      email &&
+      tx.currency === "ZAR" &&
+      itemTypeRaw in SERVER_PRICING_PLANS
+    ) {
+      const plan = SERVER_PRICING_PLANS[itemTypeRaw as ServerPricingPlan["id"]];
+      if (tx.amount === plan.priceCents) {
+        const expiresAt = plan.durationDays
+          ? new Date(Date.now() + plan.durationDays * 24 * 60 * 60 * 1000).toISOString()
+          : null;
+
+        await adminClient.from("purchases").upsert(
+          {
+            user_id: tx.metadata?.user_id || null,
+            user_email: email,
+            item_type: plan.id,
+            target_id: String(targetId).slice(0, 160),
+            amount_zar: plan.priceZar,
+            currency: "ZAR",
+            reference,
+            status: "success",
+            description: descriptionRaw ? String(descriptionRaw).slice(0, 200) : `${plan.title} · ${targetId}`,
+            verified_at: new Date().toISOString(),
+            expires_at: expiresAt,
+          },
+          { onConflict: "reference" }
+        );
+      }
+    }
+  }
+
+  return res.status(200).json({ received: true });
+});
+
+app.get("/api/payments/purchases", requireAuth, async (req, res) => {
+  const user = (req as RawBodyRequest).authUser!;
+  const adminClient = getSupabaseAdmin();
+  if (!adminClient) {
+    return res.status(503).json({ error: "Database service role is not configured." });
+  }
+
+  const isAdmin = ["admin", "veldt_admin", "tournament_admin"].some((r) => user.roles.includes(r));
+  const scope = req.query.scope === "all" && isAdmin ? "all" : "self";
+
+  try {
+    let query = adminClient.from("purchases").select("*").order("created_at", { ascending: false }).limit(500);
+    if (scope === "self") {
+      query = query.ilike("user_email", user.email);
+    }
+    const { data, error } = await query;
+    if (error) {
+      return res.status(500).json({ error: "Could not load purchase records." });
+    }
+    return res.json({ purchases: data ?? [] });
+  } catch {
+    return res.status(500).json({ error: "Could not load purchase records." });
+  }
+});
+
 // 1. Pre-Match Opponent Scouting Endpoint
-app.post("/api/ai/scouting", async (req, res) => {
+app.post("/api/ai/scouting", requireAuth, requireTacticalAccess, async (req, res) => {
   const { myTeam = "Selborne College", opponent = "SACS", recentMatches = [] } = req.body;
   const oppMatches = (recentMatches as Array<{ home_school?: { name: string }; away_school?: { name: string }; home_score?: number; away_score?: number }>).filter(
     (m) => m.home_school?.name?.includes(opponent) || m.away_school?.name?.includes(opponent)
@@ -639,7 +1030,7 @@ Respond with valid JSON adhering strictly to this schema:
 });
 
 // 2. Post-Match Event Log Debrief Endpoint
-app.post("/api/ai/debrief", async (req, res) => {
+app.post("/api/ai/debrief", requireAuth, requireTacticalAccess, async (req, res) => {
   const { match = {}, events = [] } = req.body;
   const goalEvents = (events as Array<{ category?: string; deleted_at?: string | null }>).filter(
     (e) => e.category === "goal" && !e.deleted_at
@@ -725,7 +1116,7 @@ Produce a concise tactical debrief in JSON format:
 });
 
 // 3. Interactive Coach Tactical Assistant (supports streaming & non-streaming)
-app.post("/api/ai/assistant", async (req, res) => {
+app.post("/api/ai/assistant", requireAuth, requireTacticalAccess, async (req, res) => {
   const { question, context = {}, stream = false } = req.body;
   if (!question || typeof question !== "string") {
     return res.status(400).json({ error: "Question parameter is required" });
@@ -816,7 +1207,7 @@ Defensively, instruct your team to adopt an active M-drop zone. Keep your wing d
 /**
  * Direct points calculator endpoint
  */
-app.post("/api/tournaments/calculate-points", (req, res) => {
+app.post("/api/tournaments/calculate-points", requireAuth, (req, res) => {
   const { homeScore, awayScore, rules } = req.body;
   if (typeof homeScore !== "number" || typeof awayScore !== "number") {
     return res.status(400).json({ error: "homeScore and awayScore numbers are required." });
@@ -832,7 +1223,7 @@ app.post("/api/tournaments/calculate-points", (req, res) => {
  *  - Automatically updates pool standings with tiebreakers (GD, GF, H2H)
  *  - Automatically advances winners and pool seeds into playoff fixtures
  */
-app.post("/api/tournaments/:tournamentId/finalize-match", (req, res) => {
+app.post("/api/tournaments/:tournamentId/finalize-match", requireAuth, requireRoles(["admin", "veldt_admin", "tournament_admin", "scorekeeper"]), (req, res) => {
   const { tournamentId } = req.params;
   const { matchId, homeScore, awayScore, actor, matches = [], entries = [], teams = [], rules } = req.body;
 
@@ -871,7 +1262,7 @@ app.post("/api/tournaments/:tournamentId/finalize-match", (req, res) => {
 /**
  * Universal finalize match endpoint without tournamentId in path
  */
-app.post("/api/matches/finalize", (req, res) => {
+app.post("/api/matches/finalize", requireAuth, requireRoles(["admin", "veldt_admin", "tournament_admin", "scorekeeper"]), (req, res) => {
   const { matchId, tournamentId, homeScore, awayScore, actor, matches = [], entries = [], teams = [], rules } = req.body;
   if (!matchId) {
     return res.status(400).json({ error: "matchId is required" });
@@ -907,7 +1298,7 @@ app.post("/api/matches/finalize", (req, res) => {
 /**
  * Recalculate pool standings for tournament
  */
-app.post("/api/tournaments/:tournamentId/calculate-standings", (req, res) => {
+app.post("/api/tournaments/:tournamentId/calculate-standings", requireAuth, requireRoles(["admin", "veldt_admin", "tournament_admin", "scorekeeper"]), (req, res) => {
   const { tournamentId } = req.params;
   const { matches = [], entries = [], teams = [], rules } = req.body;
 
@@ -973,14 +1364,22 @@ wss.on("connection", (ws: WebSocket) => {
   });
 });
 
-server.on("upgrade", (request, socket, head) => {
-  const pathname = request.url ? new URL(request.url, `http://${request.headers.host}`).pathname : "";
+server.on("upgrade", async (request, socket, head) => {
+  const parsedUrl = request.url ? new URL(request.url, `http://${request.headers.host || "localhost"}`) : null;
+  const pathname = parsedUrl?.pathname ?? "";
   if (pathname === "/api/ai/live") {
+    const headerToken = extractBearerToken(request.headers.authorization);
+    const queryToken = parsedUrl?.searchParams.get("token") || null;
+    const { user, configured } = await resolveAuthenticatedUser(headerToken || queryToken);
+    if (!configured || !user || !(await userHasTacticalAccess(user))) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit("connection", ws, request);
     });
   } else {
-    // If not matching our endpoint, leave for Vite or reject
     socket.destroy();
   }
 });
