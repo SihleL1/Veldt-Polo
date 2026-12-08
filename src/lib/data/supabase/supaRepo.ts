@@ -5,6 +5,12 @@ import type {
   RankingConfig, RankingSnapshot, RosterEntry, Role, School, Season, Team,
   TeamView, Tournament, TournamentEntry, UserProfile, Verification,
 } from "@/lib/domain/types";
+import { computePoolStandings, resolvePlayoffSeeding } from "@/lib/domain/tournamentStages";
+import {
+  buildAutomatedBracketFixtures,
+  buildPoolRoundRobinFixtures,
+  type BracketFormat,
+} from "@/lib/services/poolBracketService";
 
 /**
  * Supabase repository. All access flows through the anon client so Row Level
@@ -210,24 +216,195 @@ export class SupabaseRepo implements AppRepo {
     this.unwrap(error === null ? {} : null, error, "Remove entry");
   }
 
-  async getTournamentPoolStandings(_tournamentId: string) {
-    return {};
+  async getTournamentPoolStandings(tournamentId: string) {
+    const sb = this.sb();
+    const [entries, matchesRes, teams] = await Promise.all([
+      this.listEntries(tournamentId),
+      sb.from("matches").select("*").eq("tournament_id", tournamentId),
+      this.listTeams(),
+    ]);
+    const matchRows = this.unwrap(matchesRes.data, matchesRes.error, "Load tournament matches").map(mapMatch);
+    return computePoolStandings(tournamentId, entries, matchRows, teams);
   }
 
-  async autoAssignTournamentPlayoffs(_tournamentId: string) {
-    return { updatedCount: 0, messages: [] };
+  async autoAssignTournamentPlayoffs(tournamentId: string) {
+    const sb = this.sb();
+    const standings = await this.getTournamentPoolStandings(tournamentId);
+    const { data, error } = await sb.from("matches").select("*").eq("tournament_id", tournamentId);
+    const tournamentMatches = this.unwrap(data, error, "Load tournament matches").map(mapMatch);
+
+    const { updatedMatches, assignmentCount, messages } = resolvePlayoffSeeding(tournamentMatches, standings);
+    let savedCount = 0;
+
+    for (const updated of updatedMatches) {
+      const original = tournamentMatches.find((m) => m.id === updated.id);
+      if (!original) continue;
+      if (original.home_team_id !== updated.home_team_id || original.away_team_id !== updated.away_team_id) {
+        if (updated.home_team_id && updated.away_team_id && updated.home_team_id !== updated.away_team_id) {
+          const { error: uErr } = await sb
+            .from("matches")
+            .update({
+              home_team_id: updated.home_team_id,
+              away_team_id: updated.away_team_id,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", updated.id);
+          if (uErr) throw new RepoError(`Update playoff match: ${uErr.message}`, uErr);
+          savedCount++;
+        }
+      }
+    }
+
+    return { updatedCount: Math.max(savedCount, assignmentCount), messages };
   }
 
-  async updateTournamentEntry(_entryId: string, _input: { group_name?: string | null; seed?: number | null }) {}
-
-  async batchUpdateEntries(_tournamentId: string, _updates: Array<{ id: string; group_name: string | null; seed: number | null }>) {}
-
-  async generatePoolMatches(_tournamentId: string, _poolNames?: string[]) {
-    return { createdCount: 0 };
+  async updateTournamentEntry(entryId: string, input: { group_name?: string | null; seed?: number | null }) {
+    const patch: Record<string, unknown> = {};
+    if (input.group_name !== undefined) patch.group_name = input.group_name;
+    if (input.seed !== undefined) patch.seed = input.seed;
+    if (Object.keys(patch).length === 0) return;
+    const { error } = await this.sb().from("tournament_entries").update(patch).eq("id", entryId);
+    this.unwrap(error === null ? {} : null, error, "Update tournament entry");
   }
 
-  async generateBracketFixtures(_tournamentId: string, _format: import("@/lib/services/poolBracketService").BracketFormat) {
-    return { createdCount: 0 };
+  async batchUpdateEntries(
+    tournamentId: string,
+    updates: Array<{ id: string; group_name: string | null; seed: number | null }>
+  ) {
+    const sb = this.sb();
+    for (const u of updates) {
+      const { error } = await sb
+        .from("tournament_entries")
+        .update({ group_name: u.group_name, seed: u.seed })
+        .eq("id", u.id)
+        .eq("tournament_id", tournamentId);
+      if (error) throw new RepoError(`Update pool assignment: ${error.message}`, error);
+    }
+  }
+
+  async generatePoolMatches(tournamentId: string, poolNames?: string[]) {
+    const sb = this.sb();
+    const tournament = await this.getTournament(tournamentId);
+    if (!tournament) throw new RepoError("Tournament not found");
+
+    const entries = await this.listEntries(tournamentId);
+    const { data: existingRows, error: mErr } = await sb
+      .from("matches")
+      .select("home_team_id, away_team_id, round")
+      .eq("tournament_id", tournamentId);
+    const existing = this.unwrap(existingRows, mErr, "Check existing pool matches");
+
+    const distinctPools =
+      poolNames && poolNames.length > 0
+        ? poolNames
+        : Array.from(new Set(entries.map((e) => e.group_name?.trim() || "Pool A"))).filter(Boolean);
+
+    const toInsert: Array<Record<string, unknown>> = [];
+
+    for (const pName of distinctPools) {
+      const blueprints = buildPoolRoundRobinFixtures(tournament, entries, pName, 0);
+      for (const fix of blueprints) {
+        const homeId = fix.home_team_id;
+        const awayId = fix.away_team_id;
+        if (!homeId || !awayId || homeId === awayId) continue;
+
+        const alreadyExists =
+          existing.some(
+            (m: Row) =>
+              (m.home_team_id === homeId && m.away_team_id === awayId) ||
+              (m.home_team_id === awayId && m.away_team_id === homeId)
+          ) ||
+          toInsert.some(
+            (m) =>
+              (m.home_team_id === homeId && m.away_team_id === awayId) ||
+              (m.home_team_id === awayId && m.away_team_id === homeId)
+          );
+
+        if (!alreadyExists) {
+          toInsert.push({
+            tournament_id: tournamentId,
+            season_id: tournament.season_id,
+            home_team_id: homeId,
+            away_team_id: awayId,
+            scheduled_at: fix.scheduled_at || `${tournament.start_date}T09:00:00Z`,
+            venue: fix.venue || tournament.venue || "",
+            round: fix.round || `${pName} Fixture`,
+            pool_group_id: null,
+            status: "scheduled",
+            home_score: 0,
+            away_score: 0,
+            clock: { elapsed_ms: 0, running_since: null, period: 1, shot_elapsed_ms: 0, shot_running_since: null },
+            possession: null,
+            verification: "unverified",
+            periods: tournament.periods || 4,
+            period_length_ms: (tournament.period_length_min || 7) * 60 * 1000,
+            shot_clock_ms: (tournament.shot_clock_seconds || 30) * 1000,
+            flagged: false,
+          });
+        }
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const { error: insErr } = await sb.from("matches").insert(toInsert);
+      if (insErr) throw new RepoError(`Generate pool matches: ${insErr.message}`, insErr);
+    }
+
+    return { createdCount: toInsert.length };
+  }
+
+  async generateBracketFixtures(tournamentId: string, format: BracketFormat) {
+    const sb = this.sb();
+    const tournament = await this.getTournament(tournamentId);
+    if (!tournament) throw new RepoError("Tournament not found");
+
+    const entries = await this.listEntries(tournamentId);
+    const defaultTeamIds = entries.map((e) => e.team_id);
+    if (defaultTeamIds.length < 2) {
+      throw new RepoError("Add at least 2 teams to this tournament before generating bracket fixtures.");
+    }
+
+    const blueprints = buildAutomatedBracketFixtures(tournament, format, defaultTeamIds);
+    const isUuid = (v?: string) => Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const toInsert = blueprints.map((fix, idx) => {
+      const homeId = isUuid(fix.home_team_id) ? fix.home_team_id! : defaultTeamIds[idx % defaultTeamIds.length];
+      let awayId = isUuid(fix.away_team_id) ? fix.away_team_id! : defaultTeamIds[(idx + 1) % defaultTeamIds.length];
+      if (awayId === homeId) {
+        awayId = defaultTeamIds.find((id) => id !== homeId) ?? defaultTeamIds[0];
+      }
+      const label = [fix.round, fix.home_placeholder && fix.away_placeholder ? `(${fix.home_placeholder} vs ${fix.away_placeholder})` : ""]
+        .filter(Boolean)
+        .join(" ");
+
+      return {
+        tournament_id: tournamentId,
+        season_id: tournament.season_id,
+        home_team_id: homeId,
+        away_team_id: awayId,
+        scheduled_at: fix.scheduled_at || `${tournament.end_date || tournament.start_date}T10:00:00Z`,
+        venue: fix.venue || tournament.venue || "",
+        round: label || "Playoff",
+        pool_group_id: null,
+        status: "scheduled",
+        home_score: 0,
+        away_score: 0,
+        clock: { elapsed_ms: 0, running_since: null, period: 1, shot_elapsed_ms: 0, shot_running_since: null },
+        possession: null,
+        verification: "unverified",
+        periods: tournament.periods || 4,
+        period_length_ms: (tournament.period_length_min || 7) * 60 * 1000,
+        shot_clock_ms: (tournament.shot_clock_seconds || 30) * 1000,
+        flagged: false,
+      };
+    });
+
+    if (toInsert.length > 0) {
+      const { error: insErr } = await sb.from("matches").insert(toInsert);
+      if (insErr) throw new RepoError(`Generate bracket fixtures: ${insErr.message}`, insErr);
+    }
+
+    return { createdCount: toInsert.length };
   }
 
   // ---------- Matches ----------

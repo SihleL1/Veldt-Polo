@@ -128,28 +128,28 @@ export class DualRepo implements AppRepo {
     return this.run((s) => s.removeEntry(entryId), () => this.demo.removeEntry(entryId));
   }
 
-  async getTournamentPoolStandings(tournamentId: string) {
-    return this.demo.getTournamentPoolStandings(tournamentId);
+  getTournamentPoolStandings(tournamentId: string) {
+    return this.run((s) => s.getTournamentPoolStandings(tournamentId), () => this.demo.getTournamentPoolStandings(tournamentId));
   }
 
-  async autoAssignTournamentPlayoffs(tournamentId: string) {
-    return this.demo.autoAssignTournamentPlayoffs(tournamentId);
+  autoAssignTournamentPlayoffs(tournamentId: string) {
+    return this.run((s) => s.autoAssignTournamentPlayoffs(tournamentId), () => this.demo.autoAssignTournamentPlayoffs(tournamentId));
   }
 
-  async updateTournamentEntry(entryId: string, input: { group_name?: string | null; seed?: number | null }) {
-    return this.demo.updateTournamentEntry(entryId, input);
+  updateTournamentEntry(entryId: string, input: { group_name?: string | null; seed?: number | null }) {
+    return this.run((s) => s.updateTournamentEntry(entryId, input), () => this.demo.updateTournamentEntry(entryId, input));
   }
 
-  async batchUpdateEntries(tournamentId: string, updates: Array<{ id: string; group_name: string | null; seed: number | null }>) {
-    return this.demo.batchUpdateEntries(tournamentId, updates);
+  batchUpdateEntries(tournamentId: string, updates: Array<{ id: string; group_name: string | null; seed: number | null }>) {
+    return this.run((s) => s.batchUpdateEntries(tournamentId, updates), () => this.demo.batchUpdateEntries(tournamentId, updates));
   }
 
-  async generatePoolMatches(tournamentId: string, poolNames?: string[]) {
-    return this.demo.generatePoolMatches(tournamentId, poolNames);
+  generatePoolMatches(tournamentId: string, poolNames?: string[]) {
+    return this.run((s) => s.generatePoolMatches(tournamentId, poolNames), () => this.demo.generatePoolMatches(tournamentId, poolNames));
   }
 
-  async generateBracketFixtures(tournamentId: string, format: import("@/lib/services/poolBracketService").BracketFormat) {
-    return this.demo.generateBracketFixtures(tournamentId, format);
+  generateBracketFixtures(tournamentId: string, format: import("@/lib/services/poolBracketService").BracketFormat) {
+    return this.run((s) => s.generateBracketFixtures(tournamentId, format), () => this.demo.generateBracketFixtures(tournamentId, format));
   }
 
   // ---------- Matches ----------
