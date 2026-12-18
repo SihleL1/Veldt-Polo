@@ -30,8 +30,12 @@ export const useTeams = (filter?: { schoolId?: string; category?: string }) =>
 export const useSeasons = () => useQuery({ queryKey: qk.seasons, queryFn: () => repo.listSeasons() });
 export const useTournaments = (filter?: { seasonId?: string; publishedOnly?: boolean }) =>
   useQuery({ queryKey: qk.tournaments(filter), queryFn: () => repo.listTournaments(filter) });
-export const useMatches = (filter?: MatchFilter) =>
-  useQuery({ queryKey: qk.matches(filter), queryFn: () => repo.listMatches(filter) });
+export const useMatches = (filter?: MatchFilter, options?: { enabled?: boolean }) =>
+  useQuery({
+    queryKey: qk.matches(filter),
+    queryFn: () => repo.listMatches(filter),
+    enabled: options?.enabled ?? true,
+  });
 export const useMatch = (id: string) =>
   useQuery({ queryKey: qk.match(id), queryFn: () => repo.getMatch(id), enabled: !!id });
 export const useRankingConfigs = () => useQuery({ queryKey: qk.rankingConfigs, queryFn: () => repo.listRankingConfigs() });

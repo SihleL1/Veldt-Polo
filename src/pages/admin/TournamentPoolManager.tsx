@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Trophy,
@@ -8,17 +8,18 @@ import {
   Play,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Shuffle,
-  Shield,
   Layers,
   Sparkles,
-  ChevronRight,
   Info,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { LoadingState } from "@/components/shared/States";
 import { SchoolLogo } from "@/components/shared/SchoolBadge";
 import { repo } from "@/lib/data";
@@ -26,21 +27,32 @@ import { qk, useEntries, useMatches, useTournamentPoolStandings, useTeams } from
 import {
   BRACKET_FORMATS,
   type BracketFormat,
+  getTournamentBracketPreference,
   partitionEntriesIntoPools,
+  saveTournamentBracketPreference,
 } from "@/lib/services/poolBracketService";
-import type { Tournament, TournamentEntry, MatchView } from "@/lib/domain/types";
-import { inputCls } from "./shared";
+import { categoryLabel, type MatchStatus, type Tournament, type TournamentEntry, type MatchView } from "@/lib/domain/types";
+import { ghostBtnCls, inputCls } from "./shared";
 
 interface Props {
   tournament: Tournament;
   onClose: () => void;
 }
 
+function toDatetimeLocal(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function TournamentPoolManager({ tournament, onClose }: Props) {
   const queryClient = useQueryClient();
+  const initialPref = getTournamentBracketPreference(tournament.id);
   const [activeTab, setActiveTab] = useState<"pools" | "bracket">("pools");
-  const [selectedFormat, setSelectedFormat] = useState<BracketFormat>("cup_4_team");
-  const [newPoolName, setNewPoolName] = useState("");
+  const [selectedFormat, setSelectedFormat] = useState<BracketFormat>(initialPref.bracketFormat);
+  const [preferredPools, setPreferredPools] = useState<0 | 2 | 4>(initialPref.poolCount);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -49,9 +61,29 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
   const [editPool, setEditPool] = useState("");
   const [editSeed, setEditSeed] = useState<number | "">("");
 
-  const { data: entries, isLoading: le } = useEntries(tournament.id);
+  // Editing bracket fixture modal
+  const [editingMatch, setEditingMatch] = useState<MatchView | null>(null);
+  const [matchRound, setMatchRound] = useState("");
+  const [matchStatus, setMatchStatus] = useState<MatchStatus>("scheduled");
+  const [matchWhen, setMatchWhen] = useState("");
+  const [matchVenue, setMatchVenue] = useState("");
+  const [matchHomeId, setMatchHomeId] = useState("");
+  const [matchAwayId, setMatchAwayId] = useState("");
+  const [matchHomePlaceholder, setMatchHomePlaceholder] = useState("");
+  const [matchAwayPlaceholder, setMatchAwayPlaceholder] = useState("");
+
+  // Guarded delete dialog for scheduled/postponed bracket matches
+  const [deletingMatch, setDeletingMatch] = useState<MatchView | null>(null);
+
+  useEffect(() => {
+    const pref = getTournamentBracketPreference(tournament.id);
+    setSelectedFormat(pref.bracketFormat);
+    setPreferredPools(pref.poolCount);
+  }, [tournament.id]);
+
+  const { data: entries } = useEntries(tournament.id);
   const { data: pools, isLoading: lp } = useTournamentPoolStandings(tournament.id);
-  const { data: matches, isLoading: lm } = useMatches({ tournamentId: tournament.id });
+  const { data: matches } = useMatches({ tournamentId: tournament.id });
   const { data: allTeams } = useTeams();
 
   const poolNames = pools ? Object.keys(pools).sort() : [];
@@ -66,9 +98,12 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
   );
 
   const invalidateAll = async () => {
-    await queryClient.invalidateQueries({ queryKey: qk.entries(tournament.id) });
-    await queryClient.invalidateQueries({ queryKey: qk.poolStandings(tournament.id) });
-    await queryClient.invalidateQueries({ queryKey: qk.matches({ tournamentId: tournament.id }) });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: qk.entries(tournament.id) }),
+      queryClient.invalidateQueries({ queryKey: qk.poolStandings(tournament.id) }),
+      queryClient.invalidateQueries({ queryKey: qk.matches({ tournamentId: tournament.id }) }),
+      queryClient.invalidateQueries({ queryKey: ["matches"] }),
+    ]);
   };
 
   // 1. Auto-Partition / Snake Seed Entries into Pools
@@ -86,6 +121,13 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
         tournament.id,
         partitioned.map((p) => ({ id: p.entryId, group_name: p.groupName, seed: p.seed }))
       );
+      if (numPools === 2 || numPools === 4) {
+        setPreferredPools(numPools);
+        saveTournamentBracketPreference(tournament.id, {
+          poolCount: numPools,
+          bracketFormat: selectedFormat,
+        });
+      }
       await invalidateAll();
       setFeedback({ type: "success", text: `Balanced ${partitioned.length} teams across ${numPools} pools using snake seeding.` });
     } catch (err) {
@@ -171,6 +213,70 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
     }
   };
 
+  // 6. Open & save bracket match edit
+  const openEditBracketMatch = (m: MatchView) => {
+    setEditingMatch(m);
+    setMatchRound(m.round || "");
+    setMatchStatus(m.status);
+    setMatchWhen(toDatetimeLocal(m.scheduled_at));
+    setMatchVenue(m.venue || "");
+    setMatchHomeId(m.home_team_id);
+    setMatchAwayId(m.away_team_id);
+    setMatchHomePlaceholder(m.home_placeholder || "");
+    setMatchAwayPlaceholder(m.away_placeholder || "");
+  };
+
+  const handleSaveBracketMatch = async () => {
+    if (!editingMatch) return;
+    if (matchHomeId && matchAwayId && matchHomeId === matchAwayId) {
+      setFeedback({ type: "error", text: "Home and away teams cannot be the same team." });
+      return;
+    }
+    const parsedTime = matchWhen ? new Date(matchWhen) : null;
+    if (matchWhen && (!parsedTime || Number.isNaN(parsedTime.getTime()))) {
+      setFeedback({ type: "error", text: "Please enter a valid scheduled date and time." });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await repo.updateMatch(editingMatch.id, {
+        round: matchRound.trim() || null,
+        status: matchStatus,
+        scheduled_at: parsedTime ? parsedTime.toISOString() : editingMatch.scheduled_at,
+        venue: matchVenue.trim(),
+        home_team_id: matchHomeId || editingMatch.home_team_id,
+        away_team_id: matchAwayId || editingMatch.away_team_id,
+        home_placeholder: matchHomePlaceholder.trim() || null,
+        away_placeholder: matchAwayPlaceholder.trim() || null,
+      });
+      await invalidateAll();
+      setEditingMatch(null);
+      setFeedback({ type: "success", text: `Updated bracket fixture "${matchRound.trim() || "Playoff Match"}".` });
+    } catch (err) {
+      setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to update bracket fixture." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteBracketMatch = async () => {
+    if (!deletingMatch) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await repo.deleteMatch(deletingMatch.id);
+      await invalidateAll();
+      setFeedback({ type: "success", text: `Removed playoff fixture "${deletingMatch.round || "Playoff Match"}".` });
+      setDeletingMatch(null);
+    } catch (err) {
+      setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to delete fixture." });
+      setDeletingMatch(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
       <div className="flex h-[90vh] w-full max-w-6xl flex-col rounded-2xl border border-white/15 bg-forest-950 text-white shadow-2xl">
@@ -183,7 +289,10 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
             <div>
               <h2 className="text-lg font-bold text-white">Pools & Bracket Service Layer</h2>
               <p className="text-xs text-white/70">
-                {tournament.name} · {tournament.category} · {currentEntries.length} Teams
+                {tournament.name} · {categoryLabel(tournament.category)} · {currentEntries.length} Teams ·{" "}
+                <span className="font-data">
+                  {tournament.periods} × {tournament.period_length_min}m ({tournament.shot_clock_seconds}s clock)
+                </span>
               </p>
             </div>
           </div>
@@ -274,7 +383,9 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                     variant="outline"
                     disabled={busy}
                     onClick={() => handleAutoPartition(2)}
-                    className="border-white/20 bg-transparent text-xs text-white hover:bg-white/10"
+                    className={`bg-transparent text-xs text-white hover:bg-white/10 ${
+                      preferredPools === 2 ? "border-mint-400/70 bg-mint-400/10" : "border-white/20"
+                    }`}
                     title="Split entries evenly into Pool A and Pool B"
                   >
                     <Shuffle className="mr-1.5 h-3.5 w-3.5 text-mint-400" />
@@ -285,7 +396,9 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                     variant="outline"
                     disabled={busy}
                     onClick={() => handleAutoPartition(4)}
-                    className="border-white/20 bg-transparent text-xs text-white hover:bg-white/10"
+                    className={`bg-transparent text-xs text-white hover:bg-white/10 ${
+                      preferredPools === 4 ? "border-mint-400/70 bg-mint-400/10" : "border-white/20"
+                    }`}
                     title="Split entries into Pool A, B, C, D"
                   >
                     <Shuffle className="mr-1.5 h-3.5 w-3.5 text-mint-400" />
@@ -449,7 +562,15 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                     return (
                       <div
                         key={fmt.id}
-                        onClick={() => setSelectedFormat(fmt.id)}
+                        onClick={() => {
+                          setSelectedFormat(fmt.id);
+                          const nextPools = fmt.id === "four_pools_8_team" ? 4 : preferredPools === 0 ? 0 : 2;
+                          setPreferredPools(nextPools);
+                          saveTournamentBracketPreference(tournament.id, {
+                            poolCount: nextPools,
+                            bracketFormat: fmt.id,
+                          });
+                        }}
                         className={`cursor-pointer rounded-lg border p-4 transition ${
                           isSelected
                             ? "border-mint-400 bg-mint-400/10 ring-1 ring-mint-400"
@@ -506,16 +627,38 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                         m.away_team.name.startsWith("2nd") ||
                         m.away_team.name.startsWith("Winner");
 
+                      const canDelete = m.status === "scheduled" || m.status === "postponed";
+
                       return (
                         <div
                           key={m.id}
                           className="rounded-xl border border-white/15 bg-white/5 p-4 shadow-sm"
                         >
-                          <div className="flex items-center justify-between border-b border-white/10 pb-2 text-xs">
-                            <span className="font-bold text-mint-300">{m.round || "Playoff Match"}</span>
-                            <span className="rounded bg-black/40 px-2 py-0.5 text-[10px] uppercase font-mono text-white/70">
-                              {m.status}
-                            </span>
+                          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2 text-xs">
+                            <span className="font-bold text-mint-300 truncate">{m.round || "Playoff Match"}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="rounded bg-black/40 px-2 py-0.5 text-[10px] uppercase font-mono text-white/70">
+                                {m.status}
+                              </span>
+                              <button
+                                type="button"
+                                title="Edit bracket fixture"
+                                onClick={() => openEditBracketMatch(m)}
+                                className="rounded border border-mint-500/30 bg-mint-500/10 p-1 text-mint-300 hover:bg-mint-500/20"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  title="Delete scheduled playoff fixture"
+                                  onClick={() => setDeletingMatch(m)}
+                                  className="rounded border border-red-500/30 bg-red-500/10 p-1 text-red-300 hover:bg-red-500/20"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           <div className="mt-3 space-y-2 text-sm">
@@ -635,6 +778,169 @@ export function TournamentPoolManager({ tournament, onClose }: Props) {
                 className="bg-mint-400 font-bold text-navy-950 hover:bg-mint-300"
               >
                 Save Assignment
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {/* Edit Bracket Match Customization Dialog */}
+      {editingMatch && (
+        <Dialog open onOpenChange={(open) => !open && setEditingMatch(null)}>
+          <DialogContent className="border-white/20 bg-forest-950 text-white sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Customize Bracket Fixture</DialogTitle>
+              <DialogDescription className="text-xs text-white/60">
+                Adjust round title, kickoff time, venue, status, or override assigned teams and seed placeholders.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 py-2">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Round / Bracket Label</label>
+                  <Input
+                    value={matchRound}
+                    onChange={(e) => setMatchRound(e.target.value)}
+                    placeholder="e.g. Cup Semi-Final 1"
+                    className={inputCls + " mt-1"}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Status</label>
+                  <Select value={matchStatus} onValueChange={(v) => setMatchStatus(v as MatchStatus)}>
+                    <SelectTrigger className={inputCls + " mt-1"}><SelectValue /></SelectTrigger>
+                    <SelectContent className="border-white/20 bg-forest-950 text-white">
+                      <SelectItem value="scheduled">Scheduled</SelectItem>
+                      <SelectItem value="postponed">Postponed / Delayed</SelectItem>
+                      <SelectItem value="live">Live</SelectItem>
+                      <SelectItem value="paused">Paused</SelectItem>
+                      <SelectItem value="completed">Completed</SelectItem>
+                      <SelectItem value="abandoned">Abandoned</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Date &amp; Time</label>
+                  <Input
+                    type="datetime-local"
+                    value={matchWhen}
+                    onChange={(e) => setMatchWhen(e.target.value)}
+                    className={inputCls + " mt-1"}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Venue</label>
+                  <Input
+                    value={matchVenue}
+                    onChange={(e) => setMatchVenue(e.target.value)}
+                    placeholder="Venue"
+                    className={inputCls + " mt-1"}
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 border-t border-white/10 pt-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Home Team</label>
+                  <Select
+                    value={matchHomeId}
+                    onValueChange={(v) => {
+                      setMatchHomeId(v);
+                      if (!v.startsWith("placeholder") && !v.startsWith("tbd")) {
+                        setMatchHomePlaceholder("");
+                      }
+                    }}
+                  >
+                    <SelectTrigger className={inputCls + " mt-1"}><SelectValue placeholder="Keep placeholder" /></SelectTrigger>
+                    <SelectContent className="border-white/20 bg-forest-950 text-white">
+                      {(allTeams ?? []).map((v) => (
+                        <SelectItem key={v.team.id} value={v.team.id}>
+                          {v.school.name} ({categoryLabel(v.team.category)})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Away Team</label>
+                  <Select
+                    value={matchAwayId}
+                    onValueChange={(v) => {
+                      setMatchAwayId(v);
+                      if (!v.startsWith("placeholder") && !v.startsWith("tbd")) {
+                        setMatchAwayPlaceholder("");
+                      }
+                    }}
+                  >
+                    <SelectTrigger className={inputCls + " mt-1"}><SelectValue placeholder="Keep placeholder" /></SelectTrigger>
+                    <SelectContent className="border-white/20 bg-forest-950 text-white">
+                      {(allTeams ?? []).map((v) => (
+                        <SelectItem key={v.team.id} value={v.team.id}>
+                          {v.school.name} ({categoryLabel(v.team.category)})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Home Seed Placeholder (optional)</label>
+                  <Input
+                    value={matchHomePlaceholder}
+                    onChange={(e) => setMatchHomePlaceholder(e.target.value)}
+                    placeholder="e.g. 1st Pool A"
+                    className={inputCls + " mt-1"}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-white/70">Away Seed Placeholder (optional)</label>
+                  <Input
+                    value={matchAwayPlaceholder}
+                    onChange={(e) => setMatchAwayPlaceholder(e.target.value)}
+                    placeholder="e.g. 2nd Pool B"
+                    className={inputCls + " mt-1"}
+                  />
+                </div>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditingMatch(null)} className={ghostBtnCls}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleSaveBracketMatch}
+                disabled={busy}
+                className="bg-mint-400 font-bold text-navy-950 hover:bg-mint-300"
+              >
+                Save Fixture
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Confirm Delete Bracket Match Dialog */}
+      {deletingMatch && (
+        <Dialog open onOpenChange={(open) => !open && setDeletingMatch(null)}>
+          <DialogContent className="border-white/20 bg-forest-950 text-white sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-amber-400" />
+                Delete Bracket Fixture?
+              </DialogTitle>
+              <DialogDescription className="text-xs text-white/70">
+                Permanently remove <span className="font-semibold text-white">{deletingMatch.round || "Playoff Match"}</span> (status:{" "}
+                <span className="font-mono text-white">{deletingMatch.status}</span>)?
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" onClick={() => setDeletingMatch(null)} className={ghostBtnCls}>
+                Cancel
+              </Button>
+              <Button
+                onClick={handleDeleteBracketMatch}
+                disabled={busy}
+                className="bg-red-600 font-bold text-white hover:bg-red-500"
+              >
+                Delete Fixture
               </Button>
             </DialogFooter>
           </DialogContent>

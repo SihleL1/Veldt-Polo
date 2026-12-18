@@ -4,6 +4,7 @@ import type {
   MatchFilter,
 } from "@/lib/data/repo";
 import { RepoError } from "@/lib/data/repo";
+import { deriveSeasonStatus, validateSeasonInput } from "@/lib/domain/seasonRules";
 import type {
   AuditLog,
   ClockState,
@@ -295,16 +296,36 @@ export class DemoRepo implements AppRepo {
     if (input.id) {
       const existing = d.seasons.find((s) => s.id === input.id);
       if (!existing) throw new RepoError("Season not found");
-      Object.assign(existing, input);
+      const nextStart = input.start_date ?? existing.start_date;
+      const nextEnd = input.end_date ?? existing.end_date;
+      const nextStatus = input.status ?? deriveSeasonStatus(nextStart, nextEnd);
+      const err = validateSeasonInput({
+        name: input.name ?? existing.name,
+        start_date: nextStart,
+        end_date: nextEnd,
+        status: nextStatus,
+      });
+      if (err) throw new RepoError(err);
+      Object.assign(existing, input, { status: nextStatus });
       saveDb();
       return existing;
     }
+    const startDate = input.start_date ?? new Date().toISOString().slice(0, 10);
+    const endDate = input.end_date ?? startDate;
+    const status = input.status ?? deriveSeasonStatus(startDate, endDate);
+    const err = validateSeasonInput({
+      name: input.name,
+      start_date: startDate,
+      end_date: endDate,
+      status,
+    });
+    if (err) throw new RepoError(err);
     const season: Season = {
       id: `season-${uid()}`,
-      name: input.name,
-      start_date: input.start_date ?? new Date().toISOString().slice(0, 10),
-      end_date: input.end_date ?? new Date().toISOString().slice(0, 10),
-      status: input.status ?? "active",
+      name: input.name.trim(),
+      start_date: startDate,
+      end_date: endDate,
+      status,
       created_at: new Date().toISOString(),
     };
     d.seasons.push(season);
@@ -338,6 +359,9 @@ export class DemoRepo implements AppRepo {
     await delay();
     const d = this.d();
     const now = new Date().toISOString();
+    if (input.start_date && input.end_date && input.end_date < input.start_date) {
+      throw new RepoError("Tournament end date must be on or after the start date.");
+    }
     if (input.id) {
       const existing = d.tournaments.find((t) => t.id === input.id);
       if (!existing) throw new RepoError("Tournament not found");
@@ -360,7 +384,7 @@ export class DemoRepo implements AppRepo {
       published: input.published ?? false,
       periods: input.periods ?? 4,
       period_length_min: input.period_length_min ?? 7,
-      shot_clock_seconds: input.shot_clock_seconds ?? 20,
+      shot_clock_seconds: input.shot_clock_seconds ?? 30,
       created_at: now,
       updated_at: now,
     };
@@ -771,6 +795,9 @@ export class DemoRepo implements AppRepo {
     const d = this.d();
     const m = d.matches.find((x) => x.id === id);
     if (!m) throw new RepoError("Match not found");
+    const nextHome = input.home_team_id ?? m.home_team_id;
+    const nextAway = input.away_team_id ?? m.away_team_id;
+    if (nextHome === nextAway) throw new RepoError("A team cannot play itself.");
     Object.assign(m, input, { updated_at: new Date().toISOString() });
     saveDb();
     if (m.tournament_id && (m.status === "completed" || input.status === "completed")) {
@@ -781,6 +808,27 @@ export class DemoRepo implements AppRepo {
       }
     }
     return m;
+  }
+
+  async deleteMatch(id: string): Promise<void> {
+    await delay();
+    const d = this.d();
+    const m = d.matches.find((x) => x.id === id);
+    if (!m) throw new RepoError("Match not found");
+    if (m.status !== "scheduled" && m.status !== "postponed") {
+      throw new RepoError("Only scheduled or postponed matches can be deleted. Live, paused, or completed matches are protected.");
+    }
+    d.events = d.events.filter((e) => e.match_id !== id);
+    d.matches = d.matches.filter((x) => x.id !== id);
+    saveDb();
+    await this.audit({
+      actor_id: "demo",
+      actor_name: "Administrator",
+      action: "match.delete",
+      entity: "match",
+      entity_id: id,
+      detail: `Deleted ${m.status} fixture (${m.round || "Match"})`,
+    });
   }
 
   async persistClock(id: string, clock: ClockState, possession: Match["possession"], status: MatchStatus): Promise<Match> {

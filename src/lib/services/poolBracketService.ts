@@ -448,3 +448,49 @@ export function buildAutomatedBracketFixtures(
 
   return fixtures;
 }
+
+export interface TournamentBracketPreference {
+  poolCount: 0 | 2 | 4;
+  bracketFormat: BracketFormat;
+}
+
+const BRACKET_PREF_KEY = "veldt:tournament_bracket_prefs";
+
+function readBracketPrefsMap(): Record<string, TournamentBracketPreference> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(BRACKET_PREF_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, TournamentBracketPreference>;
+  } catch {
+    return {};
+  }
+}
+
+export function getTournamentBracketPreference(
+  tournamentId?: string | null,
+): TournamentBracketPreference {
+  if (!tournamentId) return { poolCount: 2, bracketFormat: "cup_4_team" };
+  const map = readBracketPrefsMap();
+  return map[tournamentId] ?? { poolCount: 2, bracketFormat: "cup_4_team" };
+}
+
+export function saveTournamentBracketPreference(
+  tournamentId: string,
+  pref: TournamentBracketPreference,
+): void {
+  if (typeof window === "undefined" || !tournamentId) return;
+  try {
+    const map = readBracketPrefsMap();
+    map[tournamentId] = pref;
+    window.localStorage.setItem(BRACKET_PREF_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota restrictions
+  }
+}
+
+export function recommendedFormatForPools(poolCount: 0 | 2 | 4): BracketFormat {
+  if (poolCount === 4) return "four_pools_8_team";
+  return "cup_4_team";
+}
+

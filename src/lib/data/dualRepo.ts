@@ -169,6 +169,10 @@ export class DualRepo implements AppRepo {
     return this.run((s) => s.updateMatch(id, input), () => this.demo.updateMatch(id, input));
   }
 
+  deleteMatch(id: string): Promise<void> {
+    return this.run((s) => s.deleteMatch(id), () => this.demo.deleteMatch(id));
+  }
+
   persistClock(id: string, clock: ClockState, possession: Match["possession"], status: Match["status"]): Promise<Match> {
     return this.run((s) => s.persistClock(id, clock, possession, status), () => this.demo.persistClock(id, clock, possession, status));
   }

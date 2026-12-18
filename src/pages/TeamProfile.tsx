@@ -102,8 +102,8 @@ export default function TeamProfile() {
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={trend} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EAE6D8" />
-                    <XAxis dataKey="match" tick={{ fontSize: 12, fontFamily: "JetBrains Mono" }} />
-                    <YAxis tick={{ fontSize: 12, fontFamily: "JetBrains Mono" }} allowDecimals={false} />
+                    <XAxis dataKey="match" tick={{ fontSize: 12, fontFamily: "Arial" }} />
+                    <YAxis tick={{ fontSize: 12, fontFamily: "Arial" }} allowDecimals={false} />
                     <ReTooltip contentStyle={{ fontFamily: "Work Sans" }} />
                     <Legend />
                     <Line type="monotone" dataKey="for" name="Goals for" stroke="#234723" strokeWidth={2} dot={{ r: 3 }} />

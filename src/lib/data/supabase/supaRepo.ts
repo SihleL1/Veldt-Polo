@@ -11,6 +11,7 @@ import {
   buildPoolRoundRobinFixtures,
   type BracketFormat,
 } from "@/lib/services/poolBracketService";
+import { deriveSeasonStatus, validateSeasonInput } from "@/lib/domain/seasonRules";
 
 /**
  * Supabase repository. All access flows through the anon client so Row Level
@@ -22,6 +23,17 @@ import {
 // backend is connected; until then queries are typed against the domain model.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string, any>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeLookupKey(value: string): string {
+  const trimmed = value.trim();
+  try {
+    return decodeURIComponent(trimmed).trim();
+  } catch {
+    return trimmed;
+  }
+}
 
 function slugify(value: string): string {
   const base = value
@@ -73,10 +85,15 @@ export class SupabaseRepo implements AppRepo {
     return this.unwrap(data, error, "Load schools").map(mapSchool);
   }
   async getSchool(slugOrId: string): Promise<School | null> {
+    const key = normalizeLookupKey(slugOrId);
+    if (!key) return null;
     const sb = this.sb();
-    const { data, error } = await sb.rpc("get_school_by_slug_or_id", { key: slugOrId });
+    const { data, error } = await sb.rpc("get_school_by_slug_or_id", { key });
     if (error) {
-      const single = await sb.from("schools").select("*").or(`slug.eq.${slugOrId},id.eq.${slugOrId}`).maybeSingle();
+      const q = sb.from("schools").select("*");
+      const single = UUID_RE.test(key)
+        ? await q.or(`slug.eq.${key},id.eq.${key}`).maybeSingle()
+        : await q.eq("slug", key).maybeSingle();
       return single.data ? mapSchool(single.data) : null;
     }
     return data?.[0] ? mapSchool(data[0]) : null;
@@ -164,11 +181,20 @@ export class SupabaseRepo implements AppRepo {
   }
   async upsertSeason(input: Partial<Season> & { name: string }): Promise<Season> {
     const { id, created_at: _c, ...rest } = input;
+    const status = rest.status ?? deriveSeasonStatus(rest.start_date ?? "", rest.end_date ?? "");
+    const validationErr = validateSeasonInput({
+      name: input.name,
+      start_date: rest.start_date,
+      end_date: rest.end_date,
+      status,
+    });
+    if (validationErr) throw new RepoError(validationErr);
+    const payload = { ...rest, status };
     if (id) {
-      const { data, error } = await this.sb().from("seasons").update(rest).eq("id", id).select().single();
+      const { data, error } = await this.sb().from("seasons").update(payload).eq("id", id).select().single();
       return this.unwrap(data, error, "Update season");
     }
-    const { data, error } = await this.sb().from("seasons").insert(rest).select().single();
+    const { data, error } = await this.sb().from("seasons").insert(payload).select().single();
     return this.unwrap(data, error, "Save season");
   }
 
@@ -181,11 +207,48 @@ export class SupabaseRepo implements AppRepo {
     return this.unwrap(data, error, "Load tournaments");
   }
   async getTournament(slugOrId: string): Promise<(Tournament & { season_name: string }) | null> {
-    const { data, error } = await this.sb().from("tournaments_with_counts").select("*").or(`slug.eq.${slugOrId},id.eq.${slugOrId}`).maybeSingle();
-    return this.unwrap(data, error, "Load tournament");
+    const key = normalizeLookupKey(slugOrId);
+    if (!key) return null;
+    const sb = this.sb();
+    if (UUID_RE.test(key)) {
+      const { data, error } = await sb
+        .from("tournaments_with_counts")
+        .select("*")
+        .or(`id.eq.${key},slug.eq.${key}`)
+        .maybeSingle();
+      return this.unwrap(data, error, "Load tournament");
+    }
+    const { data, error } = await sb
+      .from("tournaments_with_counts")
+      .select("*")
+      .eq("slug", key)
+      .maybeSingle();
+    const row = this.unwrap(data, error, "Load tournament");
+    if (row) return row;
+
+    const lower = key.toLowerCase();
+    if (lower !== key) {
+      const { data: lowerData, error: lowerErr } = await sb
+        .from("tournaments_with_counts")
+        .select("*")
+        .eq("slug", lower)
+        .maybeSingle();
+      return this.unwrap(lowerData, lowerErr, "Load tournament");
+    }
+    return null;
   }
   async upsertTournament(input: Partial<Tournament> & { name: string; season_id: string }): Promise<Tournament> {
-    const { id, created_at: _c, updated_at: _u, ...rest } = input;
+    const {
+      id,
+      created_at: _c,
+      updated_at: _u,
+      season_name: _sn,
+      entry_count: _ec,
+      ...rest
+    } = input as Partial<Tournament> & { season_name?: string; entry_count?: number };
+    if (rest.start_date && rest.end_date && rest.end_date < rest.start_date) {
+      throw new RepoError("Tournament end date must be on or after the start date.");
+    }
     if (id) {
       const { data, error } = await this.sb().from("tournaments").update(rest).eq("id", id).select().single();
       return this.unwrap(data, error, "Update tournament");
@@ -460,12 +523,31 @@ export class SupabaseRepo implements AppRepo {
       stage: _stage,
       home_placeholder: _hp,
       away_placeholder: _ap,
+      home_team: _ht,
+      away_team: _at,
+      home_school: _hs,
+      away_school: _as,
+      tournament_name: _tn,
       created_at: _c,
       updated_at: _u,
       ...rest
-    } = input;
+    } = input as Partial<MatchView>;
+    if (rest.home_team_id && rest.away_team_id && rest.home_team_id === rest.away_team_id) {
+      throw new RepoError("A team cannot play itself.");
+    }
     const { data, error } = await this.sb().from("matches").update({ ...rest, updated_at: new Date().toISOString() }).eq("id", id).select().single();
     return mapMatch(this.unwrap(data, error, "Update match"));
+  }
+  async deleteMatch(id: string): Promise<void> {
+    const sb = this.sb();
+    const { data: row, error: fetchErr } = await sb.from("matches").select("id, status").eq("id", id).maybeSingle();
+    if (fetchErr) throw new RepoError(`Check match status: ${fetchErr.message}`, fetchErr);
+    if (!row) throw new RepoError("Match not found.");
+    if (row.status !== "scheduled" && row.status !== "postponed") {
+      throw new RepoError("Only scheduled or postponed matches can be deleted. Live, paused, or completed matches are protected.");
+    }
+    const { error } = await sb.from("matches").delete().eq("id", id);
+    this.unwrap(error === null ? {} : null, error, "Delete match");
   }
   async persistClock(id: string, clock: ClockState, possession: Match["possession"], status: MatchStatus): Promise<Match> {
     const { data, error } = await this.sb().rpc("persist_match_clock", { p_match_id: id, p_clock: clock, p_possession: possession, p_status: status });

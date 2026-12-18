@@ -165,7 +165,7 @@ export default {
       },
       fontFamily: {
         sans: ["'Work Sans'", "system-ui", "sans-serif"],
-        mono: ["'JetBrains Mono'", "ui-monospace", "monospace"],
+        mono: ["Arial", "sans-serif"],
       },
       borderRadius: {
         lg: "var(--radius)",

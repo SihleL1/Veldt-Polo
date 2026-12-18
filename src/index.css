@@ -121,12 +121,18 @@
     @apply bg-background text-foreground font-sans;
   }
 
-  /* Mono numerals wherever data is displayed */
+  /* Arial with tabular numerals wherever data/scores are displayed */
   .font-data {
     @apply font-mono tabular-nums;
   }
 
   :focus-visible {
     @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+}
+
+@layer utilities {
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 }

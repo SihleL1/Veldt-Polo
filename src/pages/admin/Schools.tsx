@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,12 +10,101 @@ import { SchoolBadge } from "@/components/shared/SchoolBadge";
 import { repo } from "@/lib/data";
 import { qk, useMatches, useSchools, useTeams } from "@/lib/hooks/useData";
 import type { School } from "@/lib/domain/types";
-import { Archive, ArchiveRestore, Link as LinkIcon, Pencil, Trash2, AlertTriangle } from "lucide-react";
+import { processBadgeImageFile } from "@/lib/utils/imageUpload";
+import { Archive, ArchiveRestore, Link as LinkIcon, Pencil, Trash2, AlertTriangle, Upload, X, Image as ImageIcon } from "lucide-react";
 
 const PROVINCE_LIST = [
   "Eastern Cape", "Free State", "Gauteng", "KwaZulu-Natal", "Limpopo",
   "Mpumalanga", "North West", "Northern Cape", "Western Cape",
 ];
+
+function BadgeInputControl({
+  schoolName,
+  value,
+  onChange,
+  onError,
+  previewSize = "sm",
+}: {
+  schoolName: string;
+  value: string;
+  onChange: (next: string) => void;
+  onError: (msg: string | null) => void;
+  previewSize?: "sm" | "md";
+}) {
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const isDataUrl = value.trim().startsWith("data:image/");
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    onError(null);
+    try {
+      const dataUrl = await processBadgeImageFile(file);
+      onChange(dataUrl);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Could not process the selected image.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <Input
+          value={isDataUrl ? "" : value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={isDataUrl ? "Uploaded image attached (or paste URL)" : "https://... crest URL"}
+          className={inputCls}
+        />
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+          className="hidden"
+          onChange={(e) => void handleFileSelect(e)}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={uploading}
+          onClick={() => fileRef.current?.click()}
+          className="shrink-0 border-white/25 bg-white/5 text-white hover:bg-white/15 hover:text-white gap-1.5 whitespace-nowrap"
+          title="Upload PNG, JPG, WebP, or SVG badge image"
+        >
+          <Upload className="h-3.5 w-3.5 text-mint-400" />
+          {uploading ? "Processing…" : "Upload"}
+        </Button>
+        {value.trim() && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Clear badge image"
+            onClick={() => onChange("")}
+            className="shrink-0 px-2 text-white/60 hover:bg-white/10 hover:text-white"
+            title="Clear badge"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        <div className="shrink-0 flex items-center justify-center p-1 rounded-full bg-white/10 border border-white/20">
+          <SchoolBadge schoolName={schoolName || "School"} logoUrl={value || null} size={previewSize} />
+        </div>
+      </div>
+      {isDataUrl && (
+        <p className="flex items-center gap-1.5 text-[11px] text-mint-300">
+          <ImageIcon className="h-3 w-3 shrink-0" />
+          Uploaded image attached and optimized for school badge display.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export default function AdminSchools() {
   const { data: schools, isLoading } = useSchools();
@@ -40,6 +129,7 @@ export default function AdminSchools() {
   const [editCity, setEditCity] = useState("");
   const [editType, setEditType] = useState("Co-educational");
   const [editLogoUrl, setEditLogoUrl] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Guarded delete dialog state
@@ -106,6 +196,7 @@ export default function AdminSchools() {
 
   function openEditDialog(s: School) {
     setError(null);
+    setEditError(null);
     setEditingSchool(s);
     setEditName(s.name);
     setEditProvince(s.province || "");
@@ -117,11 +208,11 @@ export default function AdminSchools() {
   async function saveSchoolEdits() {
     if (!editingSchool) return;
     if (!editName.trim()) {
-      setError("School name cannot be blank.");
+      setEditError("School name cannot be blank.");
       return;
     }
     setSavingEdit(true);
-    setError(null);
+    setEditError(null);
     try {
       await repo.upsertSchool({
         id: editingSchool.id,
@@ -135,7 +226,7 @@ export default function AdminSchools() {
       setSuccessMsg(`Saved changes to "${editName.trim()}".`);
       await invalidateAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not update the school.");
+      setEditError(e instanceof Error ? e.message : "Could not update the school.");
     } finally {
       setSavingEdit(false);
     }
@@ -173,10 +264,10 @@ export default function AdminSchools() {
   return (
     <AdminPage
       title="Schools & Badges"
-      sub="Register, edit, archive, or delete participating schools and official school crests. Updates apply immediately across team profiles, fixtures, and national rankings."
+      sub="Register, edit, archive, or delete participating schools and official school crests. Paste a badge image URL or upload an image file directly."
     >
       <form
-        className="grid gap-3 rounded-xl border border-white/10 bg-white/5 p-4 sm:grid-cols-[1.5fr_1fr_1fr_1fr_1.5fr_auto]"
+        className="grid gap-3 rounded-xl border border-white/10 bg-white/5 p-4 lg:grid-cols-[1.3fr_1fr_0.9fr_0.9fr_2fr_auto]"
         onSubmit={(e) => {
           e.preventDefault();
           void create();
@@ -204,26 +295,21 @@ export default function AdminSchools() {
             </SelectContent>
           </Select>
         </DarkField>
-        <DarkField label="Badge Image URL">
-          <div className="flex items-center gap-2">
-            <Input
-              value={logoUrl}
-              onChange={(e) => setLogoUrl(e.target.value)}
-              placeholder="https://... crest image"
-              className={inputCls}
-            />
-            <div className="shrink-0 flex items-center justify-center p-1 rounded-full bg-white/10 border border-white/20">
-              <SchoolBadge schoolName={name || "School"} logoUrl={logoUrl || null} size="sm" />
-            </div>
-          </div>
+        <DarkField label="Badge Image (URL or Upload)">
+          <BadgeInputControl
+            schoolName={name}
+            value={logoUrl}
+            onChange={setLogoUrl}
+            onError={setError}
+          />
         </DarkField>
         <div className="flex items-end">
-          <Button type="submit" disabled={busy} className="w-full bg-mint-400 font-bold text-navy-950 hover:bg-mint-300">
+          <Button type="submit" disabled={busy} className="w-full bg-mint-400 font-bold text-navy-950 hover:bg-mint-300 whitespace-nowrap">
             {busy ? "Saving…" : "Add school"}
           </Button>
         </div>
-        {error && <p className="sm:col-span-6 text-sm text-red-300">{error}</p>}
-        {successMsg && <p className="sm:col-span-6 text-xs text-emerald-300 font-medium bg-emerald-950/40 border border-emerald-500/30 p-2.5 rounded-lg">{successMsg}</p>}
+        {error && <p className="lg:col-span-6 text-sm text-red-300">{error}</p>}
+        {successMsg && <p className="lg:col-span-6 text-xs text-emerald-300 font-medium bg-emerald-950/40 border border-emerald-500/30 p-2.5 rounded-lg">{successMsg}</p>}
       </form>
 
       {/* Active vs Archived Tabs */}
@@ -276,8 +362,17 @@ export default function AdminSchools() {
                   <div>{s.name}</div>
                   {s.logo_url && (
                     <div className="text-[10px] text-mint-400/80 truncate max-w-xs flex items-center gap-1 mt-0.5 font-mono">
-                      <LinkIcon className="h-2.5 w-2.5 shrink-0" />
-                      <span className="truncate">{s.logo_url}</span>
+                      {s.logo_url.startsWith("data:image/") ? (
+                        <>
+                          <ImageIcon className="h-2.5 w-2.5 shrink-0" />
+                          <span>Uploaded badge image</span>
+                        </>
+                      ) : (
+                        <>
+                          <LinkIcon className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">{s.logo_url}</span>
+                        </>
+                      )}
                     </div>
                   )}
                 </Td>
@@ -345,7 +440,11 @@ export default function AdminSchools() {
                   <p className="text-xs text-white/50 uppercase tracking-wider font-semibold">Live Preview</p>
                   <p className="text-sm font-bold text-white">{editName || editingSchool.name}</p>
                   <p className="text-[11px] text-white/60">
-                    {editLogoUrl.trim() ? "Custom crest image" : "Default or heraldic crest"}
+                    {editLogoUrl.trim().startsWith("data:image/")
+                      ? "Uploaded custom crest image"
+                      : editLogoUrl.trim()
+                      ? "Custom crest image URL"
+                      : "Default or heraldic crest"}
                   </p>
                 </div>
               </div>
@@ -388,15 +487,16 @@ export default function AdminSchools() {
                   </Select>
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="text-xs font-medium text-white/70 block mb-1">Official Badge Image URL</label>
-                  <Input
+                  <label className="text-xs font-medium text-white/70 block mb-1">Official Badge Image (Paste URL or Upload File)</label>
+                  <BadgeInputControl
+                    schoolName={editName || editingSchool.name}
                     value={editLogoUrl}
-                    onChange={(e) => setEditLogoUrl(e.target.value)}
-                    placeholder="https://.../crest.png"
-                    className={inputCls}
+                    onChange={setEditLogoUrl}
+                    onError={setEditError}
                   />
                 </div>
               </div>
+              {editError && <p className="text-xs text-red-300">{editError}</p>}
             </div>
 
             <DialogFooter className="gap-2 sm:gap-2">

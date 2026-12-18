@@ -298,8 +298,8 @@ export default function DashboardAnalytics() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trend} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-                  <XAxis dataKey="match" tick={{ fontSize: 12, fontFamily: "JetBrains Mono", fill: "rgba(244,241,232,0.6)" }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 12, fontFamily: "JetBrains Mono", fill: "rgba(244,241,232,0.6)" }} />
+                  <XAxis dataKey="match" tick={{ fontSize: 12, fontFamily: "Arial", fill: "rgba(244,241,232,0.6)" }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 12, fontFamily: "Arial", fill: "rgba(244,241,232,0.6)" }} />
                   <ReTooltip contentStyle={{ background: "#071524", border: "1px solid rgba(255,255,255,0.15)", color: "#F4F1E8" }} />
                   <Legend />
                   <Line type="monotone" dataKey="Goals for" stroke="#38BDF8" strokeWidth={2} dot={{ r: 3 }} />
@@ -323,7 +323,7 @@ export default function DashboardAnalytics() {
                   <BarChart data={peerChart} margin={{ top: 8, right: 16, bottom: 24, left: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
                     <XAxis dataKey="team" tick={{ fontSize: 10, fill: "rgba(244,241,232,0.6)" }} angle={-35} textAnchor="end" height={60} />
-                    <YAxis tick={{ fontSize: 12, fontFamily: "JetBrains Mono", fill: "rgba(244,241,232,0.6)" }} />
+                    <YAxis tick={{ fontSize: 12, fontFamily: "Arial", fill: "rgba(244,241,232,0.6)" }} />
                     <ReTooltip contentStyle={{ background: "#071524", border: "1px solid rgba(255,255,255,0.15)", color: "#F4F1E8" }} />
                     <Legend />
                     <Bar dataKey="gf" name="Goals for / game" fill="#38BDF8" radius={[3, 3, 0, 0]} />

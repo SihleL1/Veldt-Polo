@@ -70,7 +70,10 @@ export default function CompetitionDetail() {
   const { data: t, isLoading, error } = useTournamentByParam(slug);
   const tournamentId = t?.id ?? "";
 
-  const { data: matches, isLoading: lm } = useMatches({ tournamentId: tournamentId || undefined });
+  const { data: matches, isLoading: lm } = useMatches(
+    { tournamentId: tournamentId || undefined },
+    { enabled: !!tournamentId },
+  );
   const { data: entries, isLoading: le } = useEntries(tournamentId);
   const { data: pools, isLoading: lp } = useTournamentPoolStandings(tournamentId);
   const { data: seasons } = useSeasons();

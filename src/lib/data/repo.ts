@@ -89,6 +89,7 @@ export interface AppRepo {
   getMatch(id: string): Promise<MatchView | null>;
   createMatch(input: Partial<Match> & { tournament_id: string; season_id: string; home_team_id: string; away_team_id: string; scheduled_at: string }): Promise<Match>;
   updateMatch(id: string, input: Partial<Match>): Promise<Match>;
+  deleteMatch(id: string): Promise<void>;
   persistClock(id: string, clock: ClockState, possession: Match["possession"], status: Match["status"]): Promise<Match>;
   listEvents(matchId: string): Promise<MatchEvent[]>;
   recordEvent(input: EventInput, operatorId: string): Promise<{ event: MatchEvent; match: Match }>;

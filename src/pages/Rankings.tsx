@@ -112,8 +112,8 @@ export default function Rankings() {
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={trend} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#EAE6D8" />
-                        <XAxis dataKey="snapshot" tick={{ fontSize: 12, fontFamily: "JetBrains Mono" }} />
-                        <YAxis domain={[0, 1]} tick={{ fontSize: 12, fontFamily: "JetBrains Mono" }} />
+                        <XAxis dataKey="snapshot" tick={{ fontSize: 12, fontFamily: "Arial" }} />
+                        <YAxis domain={[0, 1]} tick={{ fontSize: 12, fontFamily: "Arial" }} />
                         <ReTooltip contentStyle={{ fontFamily: "Work Sans" }} />
                         <Legend formatter={(v: string) => teamNames.get(v)?.name ?? v} />
                         {topFour.map((row, i) => (
